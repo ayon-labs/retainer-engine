@@ -1650,6 +1650,7 @@
 .ac-ic{width:26px;height:26px;flex:0 0 26px;border-radius:6px;display:inline-flex;align-items:center;justify-content:center;background:rgba(244,134,0,.14);color:#FF8700;font-weight:700;font-size:13px;font-family:-apple-system,BlinkMacSystemFont,'Inter',sans-serif}
 .addcal-none p{margin:2px 6px 10px;font-size:13.5px;line-height:1.5;color:rgba(255,255,255,.78)}
 .addcal-none p b{color:#fff}
+.addcal-none p.addcal-loading{color:#FFB222;font-family:'Geist Mono',ui-monospace,monospace;font-size:11.5px;letter-spacing:.06em;text-transform:uppercase}
 @media (max-width:640px){.addcal-menu{position:static;transform:none;margin-top:12px;width:min(360px,calc(100vw - 32px))}.addcal-menu::before{display:none}}
 </style>
 <script src="https://fast.wistia.com/player.js" async></script>
@@ -2291,6 +2292,9 @@
     var dm=str.match(/^(\d{4})-(\d{2})-(\d{2})$/); if(dm)return zonedToDate(+dm[1],+dm[2]-1,+dm[3],h,mi,iana);
     var y=new Date(str);return isNaN(y)?null:y;
   }
+  var gEl=document.getElementById('acGoogle'),iEl=document.getElementById('acIcs'),oEl=document.getElementById('acOutlook'),o3El=document.getElementById('acO365');
+  var opts=document.getElementById('addcalOpts'),none=document.getElementById('addcalNone'),when=document.getElementById('addcalWhen');
+  function build(){
   var start=parseWhen(d.start||(d.date?(d.date+' '+(d.time||'')):null),d.tz);
   if(start&&isNaN(start))start=null;
   var end=start&&d.end?parseWhen(d.end,d.tz):null;
@@ -2302,8 +2306,6 @@
   function esc(t){return String(t).replace(/\\/g,'\\\\').replace(/\n/g,'\\n').replace(/,/g,'\\,').replace(/;/g,'\\;');}
   function fold(line){var out='';while(line.length>74){out+=line.slice(0,74)+'\r\n ';line=line.slice(74);}return out+line;}
   var hasEvent=!!(start&&end);
-  var gEl=document.getElementById('acGoogle'),iEl=document.getElementById('acIcs'),oEl=document.getElementById('acOutlook'),o3El=document.getElementById('acO365');
-  var opts=document.getElementById('addcalOpts'),none=document.getElementById('addcalNone'),when=document.getElementById('addcalWhen');
   if(hasEvent){
     gEl.href='https://calendar.google.com/calendar/render?action=TEMPLATE&text='+encodeURIComponent(title)+'&dates='+utc(start)+'/'+utc(end)+'&details='+encodeURIComponent(desc)+'&location='+encodeURIComponent(loc);
     var ol='?path=%2Fcalendar%2Faction%2Fcompose&rru=addevent&subject='+encodeURIComponent(title)+'&startdt='+encodeURIComponent(start.toISOString())+'&enddt='+encodeURIComponent(end.toISOString())+'&body='+encodeURIComponent(desc)+'&location='+encodeURIComponent(loc);
@@ -2323,8 +2325,33 @@
     if(d.ical){iEl.href=d.ical;iEl.removeAttribute('download');}else iEl.style.display='none';
     hasEvent=true;
   }
-  if(!hasEvent){opts.hidden=true;none.hidden=false;when.textContent='';}
+  [gEl,iEl,oEl,o3El].forEach(function(x){if(hasEvent&&!(d.gcal||d.ical)&&start)x.style.display='';});
+  opts.hidden=!hasEvent;none.hidden=hasEvent;if(!hasEvent)when.textContent='';
   window.__addcal={hasEvent:hasEvent,start:start&&start.toISOString(),end:end&&end.toISOString(),title:title,google:gEl.href};
+    return hasEvent;
+  }
+  build();
+  /* Auto-lookup the booked call from ?email= (set by the GHL redirect) via /api/next-appointment */
+  var email=(q.get('email')||'').trim();
+  if(!(window.__addcal&&window.__addcal.hasEvent)&&!d.start&&!d.date&&!d.gcal&&!d.ical&&/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)){
+    var loading=document.createElement('p');loading.className='addcal-loading';loading.textContent='Looking up your booked time…';
+    none.insertBefore(loading,none.firstChild);
+    var tries=0;
+    (function lookup(){
+      tries++;
+      fetch('/api/next-appointment?email='+encodeURIComponent(email),{headers:{Accept:'application/json'},cache:'no-store'})
+        .then(function(r){return r.ok?r.json():{found:false};})
+        .then(function(a){
+          if(a&&a.found&&a.start){
+            d.start=a.start;d.end=a.end||null;d.title=a.title||d.title;d.location=a.location||d.location;d.tz=null;
+            if(loading.parentNode)loading.parentNode.removeChild(loading);
+            build();
+          } else if(tries<3&&!(a&&a.reason==='not_configured')){setTimeout(lookup,2500);}
+          else if(loading.parentNode)loading.parentNode.removeChild(loading);
+        })
+        .catch(function(){if(tries<2)setTimeout(lookup,2500);else if(loading.parentNode)loading.parentNode.removeChild(loading);});
+    })();
+  }
   function open(o){menu.hidden=!o;btn.setAttribute('aria-expanded',o?'true':'false');}
   btn.addEventListener('click',function(e){e.preventDefault();open(menu.hidden);});
   document.addEventListener('click',function(e){if(!menu.hidden&&!e.target.closest('#addcal'))open(false);});
