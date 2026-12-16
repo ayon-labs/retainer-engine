@@ -78,6 +78,26 @@ export async function getSession(callId: string): Promise<SessionRow | null> {
   return rows[0] ?? null;
 }
 
+export async function claimScore(callId: string): Promise<boolean> {
+  const rows = await sql<{ call_id: string }>(
+    `update call_sessions
+     set analysis = '{"pending":true}'::jsonb
+     where call_id = $1 and analysis is null
+     returning call_id`,
+    [callId],
+  );
+  return rows.length > 0;
+}
+
+export async function releaseScoreClaim(callId: string): Promise<void> {
+  await sql(
+    `update call_sessions
+     set analysis = null
+     where call_id = $1 and analysis->>'pending' = 'true'`,
+    [callId],
+  );
+}
+
 export async function saveScore(input: {
   callId: string;
   scorecard: Scorecard;

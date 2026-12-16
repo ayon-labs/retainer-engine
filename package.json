@@ -13,8 +13,7 @@
     "next": "^16.0.0",
     "pg": "^8.13.0",
     "react": "^19.0.0",
-    "react-dom": "^19.0.0",
-    "retell-client-js-sdk": "^3.0.4"
+    "react-dom": "^19.0.0"
   },
   "devDependencies": {
     "@types/node": "^22.10.0",

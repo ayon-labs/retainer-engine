@@ -1,6 +1,6 @@
 import { clientIp, hashIp, json, PayloadError, readJson, rejectCrossSite } from "@/lib/http";
 import { CALLS_PER_HOUR } from "@/lib/limits";
-import { createWebCall, MISSING_KEY_MESSAGE, RetellError, retellKey } from "@/lib/retell";
+import { MISSING_KEY_MESSAGE, mintClientSecret, newCallId, OpenAIError, openaiKey } from "@/lib/openai";
 import { hashReadToken, newReadToken, releaseAttempt, saveSession, takeAttempt } from "@/lib/sessions";
 import { resolveSetup, SetupError } from "@/lib/setup";
 
@@ -27,7 +27,7 @@ export async function POST(request: Request) {
     throw error;
   }
 
-  if (!retellKey()) return json({ error: MISSING_KEY_MESSAGE }, 503);
+  if (!openaiKey()) return json({ error: MISSING_KEY_MESSAGE }, 503);
 
   const attempt = await takeAttempt(hashIp(clientIp(request)));
   if (!attempt.ok) {
@@ -39,11 +39,12 @@ export async function POST(request: Request) {
   }
 
   try {
-    const created = await createWebCall(setup);
+    const clientSecret = await mintClientSecret(setup, hashIp(clientIp(request)));
+    const callId = newCallId();
     const readToken = newReadToken();
     try {
       await saveSession({
-        callId: created.callId,
+        callId,
         setterName: setup.setterName,
         difficulty: setup.difficulty,
         archetype: setup.archetype,
@@ -54,11 +55,9 @@ export async function POST(request: Request) {
       console.error("session save failed");
     }
     return json({
-      call_id: created.callId,
-      access_token: created.accessToken,
+      call_id: callId,
+      client_secret: clientSecret,
       read_token: readToken,
-      transport: created.transport,
-      ice_servers: created.iceServers,
       prospect_name: setup.prospect.name,
       firm_name: setup.prospect.firm,
       market: setup.prospect.market,
@@ -68,12 +67,12 @@ export async function POST(request: Request) {
       gatekeeper: setup.gatekeeper,
     });
   } catch (error) {
-    if (error instanceof RetellError) {
+    if (error instanceof OpenAIError) {
       if (error.status === 503) await releaseAttempt(attempt.id);
-      console.error("create-web-call failed", error.status);
+      console.error("realtime secret failed", error.status);
       return json({ error: error.message }, error.status);
     }
-    console.error("create-web-call failed");
+    console.error("realtime secret failed");
     return json({ error: "The practice call didn't start. Try again." }, 502);
   }
 }

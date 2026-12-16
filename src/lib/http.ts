@@ -47,19 +47,42 @@ export function rejectCrossSite(request: Request): Response | null {
   return json({ error: "Start practice calls from the Setter Practice page." }, 403);
 }
 
-export async function readJson(request: Request): Promise<unknown> {
+export async function readJson(request: Request, max = 8000): Promise<unknown> {
   const claimed = Number(request.headers.get("content-length") || 0);
-  if (Number.isFinite(claimed) && claimed > 8000) {
+  if (Number.isFinite(claimed) && claimed > max) {
     throw new PayloadError("That request is too large.");
   }
-  const text = await request.text();
-  if (text.length > 8000) throw new PayloadError("That request is too large.");
-  if (!text) return {};
+  const reader = request.body?.getReader();
+  if (!reader) return {};
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  while (true) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    total += value.byteLength;
+    if (total > max) {
+      await reader.cancel().catch(() => undefined);
+      throw new PayloadError("That request is too large.");
+    }
+    chunks.push(value);
+  }
+  if (total === 0) return {};
+  const text = new TextDecoder().decode(concatBytes(chunks));
   try {
     return JSON.parse(text);
   } catch {
     throw new PayloadError("Send the practice setup as JSON.");
   }
+}
+
+function concatBytes(chunks: Uint8Array[]): Uint8Array {
+  const out = new Uint8Array(chunks.reduce((sum, chunk) => sum + chunk.byteLength, 0));
+  let offset = 0;
+  for (const chunk of chunks) {
+    out.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  return out;
 }
 
 export class PayloadError extends Error {

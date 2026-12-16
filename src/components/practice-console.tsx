@@ -1,8 +1,9 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
-import type { StartCallConfig } from "retell-client-js-sdk";
 import { rms, TALK_THRESHOLD } from "@/lib/audio-level";
+import { connectPracticeCall, type PracticeConnection } from "@/lib/realtime-browser";
+import { emptyLive, endCallOutput, noteRealtimeEvent, type LiveState } from "@/lib/realtime-events";
 import {
   ARCHETYPES,
   CALL_TYPES,
@@ -35,10 +36,8 @@ type Phase = "setup" | "connecting" | "live" | "scoring" | "done";
 
 type CreateBody = {
   call_id: string;
-  access_token: string;
+  client_secret: string;
   read_token: string;
-  transport?: string;
-  ice_servers?: RTCIceServer[];
   prospect_name: string;
   firm_name: string;
   market: string;
@@ -64,6 +63,7 @@ type SavedSession = {
   difficulty: string;
   gatekeeper: "yes" | "no";
   startedAt: number;
+  turns: Turn[];
 };
 
 export function PracticeConsole() {
@@ -84,7 +84,9 @@ export function PracticeConsole() {
   const [transcript, setTranscript] = useState<Turn[]>([]);
   const [round, setRound] = useState<SavedSession | null>(null);
 
-  const clientRef = useRef<{ stopCall: () => void } | null>(null);
+  const connectionRef = useRef<PracticeConnection | null>(null);
+  const liveRef = useRef<LiveState>(emptyLive());
+  const endingRef = useRef(false);
   const callIdRef = useRef("");
   const connectedRef = useRef(false);
   const pollAbort = useRef<AbortController | null>(null);
@@ -106,15 +108,17 @@ export function PracticeConsole() {
       if (!saved.callId || !saved.readToken || Date.now() - saved.startedAt > 6 * 60 * 60 * 1000) return;
       setRound(saved);
       readTokenRef.current = saved.readToken;
+      if (!saved.turns?.length) return;
+      setTranscript(saved.turns);
       setPhase("scoring");
-      beginPoll(saved.callId, saved.readToken);
+      beginScore(saved.callId, saved.readToken, saved.turns);
     } catch {
       sessionStorage.removeItem(SESSION_KEY);
     }
     return () => {
       pollAbort.current?.abort();
       stopMicRef.current?.();
-      clientRef.current?.stopCall();
+      connectionRef.current?.stop();
     };
     // Resume once on load.
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -144,43 +148,76 @@ export function PracticeConsole() {
     }
   }
 
+  const savedRef = useRef<SavedSession | null>(null);
+
   function remember(saved: SavedSession) {
+    savedRef.current = saved;
     setRound(saved);
     sessionStorage.setItem(SESSION_KEY, JSON.stringify(saved));
     sessionStorage.setItem(NAME_KEY, saved.setterName);
   }
 
-  function beginPoll(callId: string, token: string) {
+  function beginScore(callId: string, token: string, turns: Turn[]) {
     pollAbort.current?.abort();
     const controller = new AbortController();
     pollAbort.current = controller;
-    void pollScore(callId, token, controller.signal);
+    void submitScore(callId, token, turns, controller.signal);
+  }
+
+  async function submitScore(callId: string, token: string, turns: Turn[], signal: AbortSignal) {
+    if (turns.length === 0) {
+      setError("The call ended before there was anything to score.");
+      setPhase("done");
+      return;
+    }
+    try {
+      const response = await fetch(`/api/calls/${encodeURIComponent(callId)}`, {
+        method: "POST",
+        cache: "no-store",
+        signal,
+        headers: { "Content-Type": "application/json", [READ_TOKEN_HEADER]: token },
+        body: JSON.stringify({ turns }),
+      });
+      const body = (await response.json()) as {
+        ready?: boolean;
+        error?: string;
+        scorecard?: Scorecard;
+        transcript?: Turn[];
+      };
+      if (!response.ok) {
+        setError(body.error || "The scorecard didn't load.");
+        setPhase("done");
+        return;
+      }
+      if (body.ready && body.scorecard) {
+        setScorecard(body.scorecard);
+        setTranscript(body.transcript ?? turns);
+        setError("");
+        setPhase("done");
+        return;
+      }
+      await pollScore(callId, token, signal);
+    } catch (err) {
+      if (signal.aborted || (err instanceof DOMException && err.name === "AbortError")) return;
+      setError("The scorecard didn't load.");
+      setPhase("done");
+    }
   }
 
   async function pollScore(callId: string, token: string, signal: AbortSignal) {
-    const deadline = Date.now() + 4 * 60 * 1000;
+    const deadline = Date.now() + 60 * 1000;
     while (Date.now() < deadline && !signal.aborted) {
+      await sleep(2000, signal);
+      if (signal.aborted) return;
       try {
         const response = await fetch(`/api/calls/${encodeURIComponent(callId)}`, {
           cache: "no-store",
           signal,
           headers: { [READ_TOKEN_HEADER]: token },
         });
-        const body = (await response.json()) as {
-          ready?: boolean;
-          failed?: boolean;
-          message?: string;
-          error?: string;
-          scorecard?: Scorecard;
-          transcript?: Turn[];
-        };
+        const body = (await response.json()) as { ready?: boolean; error?: string; scorecard?: Scorecard; transcript?: Turn[] };
         if (!response.ok) {
           setError(body.error || "The scorecard didn't load.");
-          setPhase("done");
-          return;
-        }
-        if (body.failed) {
-          setError(body.message || "The call ended before a scorecard was ready.");
           setPhase("done");
           return;
         }
@@ -192,10 +229,8 @@ export function PracticeConsole() {
           return;
         }
       } catch (err) {
-        if (signal.aborted) return;
-        if (err instanceof DOMException && err.name === "AbortError") return;
+        if (signal.aborted || (err instanceof DOMException && err.name === "AbortError")) return;
       }
-      await sleep(2500, signal);
     }
     if (!signal.aborted) {
       setError("The scorecard is still processing. Check the leaderboard in a minute.");
@@ -205,13 +240,14 @@ export function PracticeConsole() {
 
   function stopMic() {
     window.clearTimeout(youTimer.current);
+    window.clearTimeout(prospectTimer.current);
     stopMicRef.current?.();
     stopMicRef.current = null;
     setYouTalking(false);
+    setProspectTalking(false);
   }
 
-  async function watchMic() {
-    const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+  function watchLevel(stream: MediaStream, mark: (talking: boolean) => void, timer: { current: number }) {
     const context = new AudioContext();
     const source = context.createMediaStreamSource(stream);
     const analyser = context.createAnalyser();
@@ -223,29 +259,31 @@ export function PracticeConsole() {
       const data = new Float32Array(analyser.fftSize);
       analyser.getFloatTimeDomainData(data);
       if (rms(data) > TALK_THRESHOLD) {
-        setYouTalking(true);
-        window.clearTimeout(youTimer.current);
-        youTimer.current = window.setTimeout(() => setYouTalking(false), 280);
+        mark(true);
+        window.clearTimeout(timer.current);
+        timer.current = window.setTimeout(() => mark(false), 280);
       }
       requestAnimationFrame(tick);
     };
     tick();
+    const previous = stopMicRef.current;
     stopMicRef.current = () => {
       stopped = true;
-      stream.getTracks().forEach((track) => track.stop());
+      previous?.();
       void context.close();
     };
   }
 
   function hangUp(reason?: string) {
-    clientRef.current?.stopCall();
-    clientRef.current = null;
+    const turns = liveRef.current.turns;
+    connectionRef.current?.stop();
+    connectionRef.current = null;
     stopMic();
-    setProspectTalking(false);
     connectedRef.current = false;
     if (reason) setNotice(reason);
     setPhase("scoring");
-    if (callIdRef.current) beginPoll(callIdRef.current, readTokenRef.current);
+    if (savedRef.current) remember({ ...savedRef.current, turns });
+    if (callIdRef.current) beginScore(callIdRef.current, readTokenRef.current, turns);
   }
 
   async function startCall() {
@@ -278,12 +316,14 @@ export function PracticeConsole() {
         }),
       });
       const body = (await response.json()) as CreateBody;
-      if (!response.ok || !body.call_id || !body.access_token || !body.read_token) {
+      if (!response.ok || !body.call_id || !body.client_secret || !body.read_token) {
         setError(body.error || "The practice call didn't start.");
         setPhase("setup");
         return;
       }
       readTokenRef.current = body.read_token;
+      liveRef.current = emptyLive();
+      endingRef.current = false;
       const saved: SavedSession = {
         callId: body.call_id,
         readToken: body.read_token,
@@ -296,55 +336,47 @@ export function PracticeConsole() {
         difficulty: body.difficulty,
         gatekeeper: body.gatekeeper,
         startedAt: Date.now(),
+        turns: [],
       };
       callIdRef.current = body.call_id;
       remember(saved);
       setProspect({ id: prospect?.id ?? "", name: body.prospect_name, firm: body.firm_name, market: body.market });
 
-      const sdk = await import("retell-client-js-sdk");
-      const client = new sdk.RetellWebClient();
-      clientRef.current = client;
-      client.on("call_started", () => {
-        connectedRef.current = true;
-        setStartedAt(Date.now());
-        setPhase("live");
-        setError("");
-        void watchMic().catch(() => undefined);
+      const connection = await connectPracticeCall({
+        clientSecret: body.client_secret,
+        onOpen: () => {
+          connectedRef.current = true;
+          setStartedAt(Date.now());
+          setPhase("live");
+          setError("");
+        },
+        onLocalStream: (stream) => watchLevel(stream, setYouTalking, youTimer),
+        onRemoteStream: (stream) => watchLevel(stream, setProspectTalking, prospectTimer),
+        onClose: () => {
+          if (!connectedRef.current && !liveRef.current.turns.length) return;
+          connectedRef.current = false;
+        },
+        onEvent: (event) => {
+          const next = noteRealtimeEvent(liveRef.current, event);
+          liveRef.current = next;
+          setTranscript(next.turns);
+          if (savedRef.current) remember({ ...savedRef.current, turns: next.turns });
+          if (next.endCallId && !endingRef.current) {
+            endingRef.current = true;
+            connectionRef.current?.send(endCallOutput(next.endCallId));
+            window.setTimeout(() => hangUp("The prospect ended the call."), 1600);
+          }
+        },
       });
-      client.on("call_ended", () => {
-        connectedRef.current = false;
-        stopMic();
-        setProspectTalking(false);
-        setPhase("scoring");
-        beginPoll(body.call_id, body.read_token);
-      });
-      client.on("error", (err: unknown) => {
-        setError(friendlyCallError(err));
-        if (!connectedRef.current) {
-          setPhase("scoring");
-          beginPoll(body.call_id, body.read_token);
-        }
-      });
-      client.on("audio", (samples: unknown) => {
-        if (!(samples instanceof Float32Array) || rms(samples) <= TALK_THRESHOLD) return;
-        setProspectTalking(true);
-        window.clearTimeout(prospectTimer.current);
-        prospectTimer.current = window.setTimeout(() => setProspectTalking(false), 280);
-      });
-      const startConfig: StartCallConfig = {
-        callId: body.call_id,
-        accessToken: body.access_token,
-        transport: body.transport === "livekit" ? "livekit" : "gateway",
-        emitRawAudioSamples: true,
-      };
-      if (Array.isArray(body.ice_servers) && body.ice_servers.length > 0) {
-        startConfig.iceServers = body.ice_servers;
-      }
-      await client.startCall(startConfig);
+      connectionRef.current = connection;
     } catch (err) {
       setError(friendlyCallError(err));
-      setPhase(callIdRef.current ? "scoring" : "setup");
-      if (callIdRef.current) beginPoll(callIdRef.current, readTokenRef.current);
+      connectionRef.current?.stop();
+      connectionRef.current = null;
+      setPhase(liveRef.current.turns.length ? "scoring" : "setup");
+      if (callIdRef.current && liveRef.current.turns.length) {
+        beginScore(callIdRef.current, readTokenRef.current, liveRef.current.turns);
+      }
     } finally {
       starting.current = false;
     }
@@ -352,11 +384,13 @@ export function PracticeConsole() {
 
   function practiceAgain() {
     pollAbort.current?.abort();
-    clientRef.current?.stopCall();
-    clientRef.current = null;
+    connectionRef.current?.stop();
+    connectionRef.current = null;
     stopMic();
     callIdRef.current = "";
     connectedRef.current = false;
+    savedRef.current = null;
+    liveRef.current = emptyLive();
     sessionStorage.removeItem(SESSION_KEY);
     setRound(null);
     setScorecard(null);

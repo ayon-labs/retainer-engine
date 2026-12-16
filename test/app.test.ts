@@ -7,26 +7,30 @@ import { difficultyLabel } from "../src/lib/labels.ts";
 import { CALL_CAP_MS, CALLS_GLOBAL_PER_HOUR, CALLS_PER_HOUR } from "../src/lib/limits.ts";
 import { publicSetterName } from "../src/lib/names.ts";
 import { BOTTLENECKS, PROSPECTS } from "../src/lib/prospects.ts";
-import { AGENT_ID, CREATE_WEB_CALL_URL, MISSING_KEY_MESSAGE, retellCreateBody } from "../src/lib/retell.ts";
+import { CHAT_URL, CLIENT_SECRET_URL, MISSING_KEY_MESSAGE, REALTIME_MODEL, REALTIME_VOICE, SCORE_MODEL } from "../src/lib/openai.ts";
+import { fillPrompt } from "../src/lib/prospect-prompt.ts";
+import { emptyLive, noteRealtimeEvent } from "../src/lib/realtime-events.ts";
 import { scoreFromCustom, turnsFromCall } from "../src/lib/scorecard.ts";
 import { resolveSetup } from "../src/lib/setup.ts";
 
 process.env.PGLITE_DATA_DIR = "memory";
 delete process.env.DATABASE_URL;
 delete process.env.CURSOR_APP_ID;
-delete process.env.RETELL_API_KEY;
+    delete process.env.OPENAI_API_KEY;
 
 type CallPost = (request: Request) => Promise<Response>;
 type CallGet = (request: Request, context: { params: Promise<{ id: string }> }) => Promise<Response>;
 
 let POST: CallPost;
 let GET: CallGet;
+let SCORE: CallGet;
 
 before(async () => {
   const calls = await import("../src/app/api/calls/route.ts");
   const detail = await import("../src/app/api/calls/[id]/route.ts");
   POST = calls.POST;
   GET = detail.GET;
+  SCORE = detail.POST;
 });
 
 test("difficulty labels match the practice bands", () => {
@@ -112,15 +116,30 @@ test("a chosen prospect id is the person sent to Retell", () => {
   assert.equal(setup.callType, "cold");
   assert.equal(setup.gatekeeper, "yes");
   assert.equal(setup.prospect.id, "p07");
-  const body = retellCreateBody(setup);
-  assert.equal(body.agent_id, AGENT_ID);
-  const variables = body.retell_llm_dynamic_variables;
-  for (const value of Object.values(variables)) assert.equal(typeof value, "string");
-  assert.equal(variables.prospect_name, "Nico Vale");
-  assert.equal(variables.firm_name, "Vale & Ironwood Injury");
-  assert.equal(variables.market, "Las Vegas, Nevada");
-  assert.equal(variables.gatekeeper, "yes");
-  assert.ok(BOTTLENECKS.includes(variables.form_bottleneck as (typeof BOTTLENECKS)[number]));
+  const instructions = fillPrompt(setup);
+  assert.equal(instructions.includes("{{"), false);
+  assert.match(instructions, /Nico Vale/);
+  assert.match(instructions, /Vale & Ironwood Injury/);
+  assert.match(instructions, /Las Vegas, Nevada/);
+  assert.match(instructions, /burned_skeptic/);
+  assert.match(instructions, /coach mode/);
+  assert.match(instructions, /end_call/);
+  assert.ok(BOTTLENECKS.some((item) => instructions.includes(item)));
+});
+
+test("realtime events keep the transcript and notice end_call", () => {
+  let state = emptyLive();
+  state = noteRealtimeEvent(state, { type: "response.output_audio_transcript.done", transcript: "This is Nico Vale." });
+  state = noteRealtimeEvent(state, { type: "conversation.item.input_audio_transcription.completed", transcript: "Hey, this is Amina." });
+  state = noteRealtimeEvent(state, {
+    type: "response.done",
+    response: { output: [{ type: "function_call", name: "end_call", call_id: "call_fn_1" }] },
+  });
+  assert.deepEqual(state.turns, [
+    { role: "agent", content: "This is Nico Vale." },
+    { role: "user", content: "Hey, this is Amina." },
+  ]);
+  assert.equal(state.endCallId, "call_fn_1");
 });
 
 test("setup rejects an empty name and a difficulty outside 1 to 10", () => {
@@ -177,22 +196,23 @@ test("ip hash is not the raw address", () => {
   assert.equal(hash.includes("203.0.113.9"), false);
 });
 
-test("the browser never sees the Retell API key or the create URL", () => {
+test("the browser never sees the OpenAI API key", () => {
   const client = readFileSync("src/components/practice-console.tsx", "utf8");
+  const browser = readFileSync("src/lib/realtime-browser.ts", "utf8");
+  assert.equal(client.includes("OPENAI_API_KEY"), false);
   assert.equal(client.includes("RETELL_API_KEY"), false);
+  assert.equal(browser.includes("OPENAI_API_KEY"), false);
   assert.equal(client.includes("api.retellai.com"), false);
-  assert.match(client, /new sdk\.RetellWebClient\(\)/);
-  assert.match(client, /callId: body\.call_id/);
-  assert.match(client, /accessToken: body\.access_token/);
+  assert.match(browser, /https:\/\/api\.openai\.com\/v1\/realtime\/calls/);
+  assert.match(browser, /\{ type: "response\.create" \}/);
+  assert.match(client, /clientSecret: body\.client_secret/);
   assert.match(client, /\[READ_TOKEN_HEADER\]: token/);
   assert.equal(client.includes("read_token="), false);
   assert.match(readFileSync("src/lib/session-token.ts", "utf8"), /x-practice-token/);
-  assert.match(client, /iceServers = body\.ice_servers/);
-  assert.match(client, /transport: body\.transport === "livekit" \? "livekit" : "gateway"/);
 });
 
-test("missing API key explains itself and does not call Retell", async () => {
-  delete process.env.RETELL_API_KEY;
+test("missing API key explains itself and does not call OpenAI", async () => {
+  delete process.env.OPENAI_API_KEY;
   let called = false;
   const original = globalThis.fetch;
   globalThis.fetch = async () => {
@@ -210,8 +230,8 @@ test("missing API key explains itself and does not call Retell", async () => {
   }
 });
 
-test("a start call posts the v3 body and returns the join fields", async () => {
-  process.env.RETELL_API_KEY = "test-key-not-real";
+test("a start call mints an ephemeral realtime secret and hides the API key", async () => {
+  process.env.OPENAI_API_KEY = "test-key-not-real";
   const seen: { url?: string; authorization?: string; payload?: Record<string, unknown> } = {};
   const original = globalThis.fetch;
   globalThis.fetch = async (input, init) => {
@@ -219,16 +239,7 @@ test("a start call posts the v3 body and returns the join fields", async () => {
     const headers = new Headers(init?.headers);
     seen.authorization = headers.get("authorization") ?? "";
     if (init?.body) seen.payload = JSON.parse(String(init.body));
-    return Response.json(
-      {
-        call_id: "call_teststart01",
-        access_token: "join-token",
-        transport: "gateway",
-        ice_servers: [{ urls: "stun:stun.l.google.com:19302", username: "u", credential: "c", extra: "no" }],
-        agent_id: "should-not-leak-back",
-      },
-      { status: 201 },
-    );
+    return Response.json({ value: "ek_testsecretvalue" }, { status: 200 });
   };
   try {
     const response = await POST(
@@ -246,33 +257,36 @@ test("a start call posts the v3 body and returns the join fields", async () => {
     );
     const body = await response.json();
     assert.equal(response.status, 200);
-    assert.equal(seen.url, CREATE_WEB_CALL_URL);
+    assert.equal(seen.url, CLIENT_SECRET_URL);
     assert.equal(seen.authorization, "Bearer test-key-not-real");
-    const variables = (seen.payload?.retell_llm_dynamic_variables ?? {}) as Record<string, string>;
-    assert.equal(seen.payload?.agent_id, AGENT_ID);
-    assert.equal(variables.archetype, "referral_reliant");
-    assert.equal(variables.call_type, "booked");
-    assert.equal(variables.prospect_name, "Maren Quill");
-    assert.equal(typeof variables.form_bottleneck, "string");
-    assert.equal(body.call_id, "call_teststart01");
-    assert.equal(body.access_token, "join-token");
+    const session = (seen.payload?.session ?? {}) as Record<string, unknown>;
+    assert.equal(session.model, REALTIME_MODEL);
+    assert.equal((session.audio as { output?: { voice?: string } }).output?.voice, REALTIME_VOICE);
+    const instructions = String(session.instructions);
+    assert.match(instructions, /Maren Quill/);
+    assert.match(instructions, /referral_reliant/);
+    assert.match(instructions, /end_call/);
+    assert.equal(instructions.includes("{{"), false);
+    const tools = session.tools as { name?: string }[];
+    assert.equal(tools.some((tool) => tool.name === "end_call"), true);
+    assert.match(body.call_id, /^call_[a-f0-9]{16,}$/);
+    assert.equal(body.client_secret, "ek_testsecretvalue");
     assert.equal(typeof body.read_token, "string");
     assert.ok(body.read_token.length >= 20);
-    assert.equal(body.transport, "gateway");
-    assert.deepEqual(body.ice_servers, [{ urls: "stun:stun.l.google.com:19302", username: "u", credential: "c" }]);
     assert.equal(body.form_bottleneck, undefined);
     assert.equal(JSON.stringify(body).includes("test-key-not-real"), false);
+    assert.equal(JSON.stringify(body).includes("Maren Quill"), true);
     assert.equal(body.setter_name, undefined);
 
-    const detail = await GET(scoreRequest("call_teststart01", body.read_token), {
-      params: Promise.resolve({ id: "call_teststart01" }),
+    const detail = await GET(scoreRequest(body.call_id, body.read_token), {
+      params: Promise.resolve({ id: body.call_id }),
     });
     assert.equal(detail.status, 200);
     const pending = await detail.json();
     assert.equal(pending.ready, false);
 
-    const hidden = await GET(new Request("http://localhost/api/calls/call_teststart01"), {
-      params: Promise.resolve({ id: "call_teststart01" }),
+    const hidden = await GET(new Request(`http://localhost/api/calls/${body.call_id}`), {
+      params: Promise.resolve({ id: body.call_id }),
     });
     assert.equal(hidden.status, 404);
     assert.equal((await hidden.json()).scorecard, undefined);
@@ -283,52 +297,42 @@ test("a start call posts the v3 body and returns the join fields", async () => {
     assert.equal(unknown.status, 404);
   } finally {
     globalThis.fetch = original;
-    delete process.env.RETELL_API_KEY;
+    delete process.env.OPENAI_API_KEY;
   }
 });
 
 test("scoring stores the scorecard and the eleventh call in an hour is refused", async () => {
-  process.env.RETELL_API_KEY = "test-key-not-real";
+  process.env.OPENAI_API_KEY = "test-key-not-real";
   const original = globalThis.fetch;
   let creates = 0;
   globalThis.fetch = async (input) => {
     const url = String(input);
-    if (url.includes("create-web-call")) {
+    if (url === CLIENT_SECRET_URL) {
       creates += 1;
-      return Response.json(
-        {
-          call_id: `call_rate${String(creates).padStart(5, "0")}x`,
-          access_token: "join-token",
-          transport: "gateway",
-          ice_servers: [],
-        },
-        { status: 201 },
-      );
+      return Response.json({ value: "ek_ratesecret" }, { status: 200 });
     }
-    if (url.includes("/v2/get-call/")) {
+    if (url === CHAT_URL) {
       return Response.json({
-        call_status: "ended",
-        transcript: "Agent: This is Maren Quill.\nUser: It's Amina.",
-        transcript_object: [
-          { role: "agent", content: "This is Maren Quill." },
-          { role: "user", content: "It's Amina." },
-        ],
-        call_analysis: {
-          custom_analysis_data: {
-            booked: true,
-            all_decision_makers_confirmed: true,
-            frame_score: 8,
-            discovery_score: 7,
-            objection_handling_score: 6,
-            pitch_score: 7,
-            booking_tiedown_score: 5,
-            tonality_control_score: 8,
-            overall_score: 7,
-            objections_raised: "send me an email",
-            biggest_mistake: "Moved on when they asked the price.",
-            what_to_say_instead: "That's what the strategy call maps out.",
+        choices: [
+          {
+            message: {
+              content: JSON.stringify({
+                booked: true,
+                all_decision_makers_confirmed: true,
+                frame_score: 8,
+                discovery_score: 7,
+                objection_handling_score: 6,
+                pitch_score: 7,
+                booking_tiedown_score: 5,
+                tonality_control_score: 8,
+                overall_score: 7,
+                objections_raised: "send me an email",
+                biggest_mistake: "Moved on when they asked the price.",
+                what_to_say_instead: "That's what the strategy call maps out.",
+              }),
+            },
           },
-        },
+        ],
       });
     }
     throw new Error(`unexpected fetch ${url}`);
@@ -336,12 +340,17 @@ test("scoring stores the scorecard and the eleventh call in an hour is refused",
   try {
     const ip = "203.0.113.44";
     let firstToken = "";
+    let firstCall = "";
     for (let i = 0; i < 10; i += 1) {
       const response = await POST(
         request({ setterName: "Amina Cole", difficulty: 5, archetype: "random", prospectId: "p01" }, ip),
       );
       assert.equal(response.status, 200, `call ${i + 1}`);
-      if (i === 0) firstToken = ((await response.json()) as { read_token: string }).read_token;
+      if (i === 0) {
+        const created = (await response.json()) as { read_token: string; call_id: string };
+        firstToken = created.read_token;
+        firstCall = created.call_id;
+      }
     }
     const blocked = await POST(
       request({ setterName: "Amina Cole", difficulty: 5, archetype: "random", prospectId: "p01" }, ip),
@@ -363,10 +372,21 @@ test("scoring stores the scorecard and the eleventh call in an hour is refused",
     );
     assert.equal(cross.status, 403);
 
-    const first = await GET(scoreRequest("call_rate00001x", firstToken), {
-      params: Promise.resolve({ id: "call_rate00001x" }),
-    });
-    const scored = await first.json();
+    const posted = await SCORE(
+      new Request(`http://localhost/api/calls/${firstCall}`, {
+        method: "POST",
+        headers: { "content-type": "application/json", "x-practice-token": firstToken },
+        body: JSON.stringify({
+          turns: [
+            { role: "agent", content: "This is Maren Quill." },
+            { role: "user", content: "It's Amina." },
+          ],
+        }),
+      }),
+      { params: Promise.resolve({ id: firstCall }) },
+    );
+    const scored = await posted.json();
+    assert.equal(posted.status, 200);
     assert.equal(scored.ready, true);
     assert.equal(scored.scorecard.overall, 7);
     assert.equal(scored.scorecard.booked, true);
@@ -374,13 +394,13 @@ test("scoring stores the scorecard and the eleventh call in an hour is refused",
     assert.equal(scored.transcript[0].content, "This is Maren Quill.");
     assert.equal(JSON.stringify(scored).includes("test-key-not-real"), false);
 
-    const again = await GET(scoreRequest("call_rate00001x", firstToken), {
-      params: Promise.resolve({ id: "call_rate00001x" }),
+    const again = await GET(scoreRequest(firstCall, firstToken), {
+      params: Promise.resolve({ id: firstCall }),
     });
     assert.equal((await again.json()).ready, true);
 
-    const stolen = await GET(scoreRequest("call_rate00001x", "not-the-session-token-value"), {
-      params: Promise.resolve({ id: "call_rate00001x" }),
+    const stolen = await GET(scoreRequest(firstCall, "not-the-session-token-value"), {
+      params: Promise.resolve({ id: firstCall }),
     });
     assert.equal(stolen.status, 404);
     const stolenBody = await stolen.json();
@@ -398,27 +418,19 @@ test("scoring stores the scorecard and the eleventh call in an hour is refused",
     assert.equal(board.recent.some((row) => "callId" in row), false);
   } finally {
     globalThis.fetch = original;
-    delete process.env.RETELL_API_KEY;
+    delete process.env.OPENAI_API_KEY;
   }
 });
 
 test("a forged forwarding header cannot open a new hourly allowance", async () => {
-  process.env.RETELL_API_KEY = "test-key-not-real";
+  process.env.OPENAI_API_KEY = "test-key-not-real";
   const original = globalThis.fetch;
   let n = 0;
   globalThis.fetch = async (input) => {
     const url = String(input);
-    if (!url.includes("create-web-call")) throw new Error(`unexpected fetch ${url}`);
+    if (url !== CLIENT_SECRET_URL) throw new Error(`unexpected fetch ${url}`);
     n += 1;
-    return Response.json(
-      {
-        call_id: `call_forge${String(n).padStart(6, "0")}`,
-        access_token: "join-token",
-        transport: "gateway",
-        ice_servers: [],
-      },
-      { status: 201 },
-    );
+    return Response.json({ value: "ek_forgesecret" }, { status: 200 });
   };
   try {
     for (let i = 0; i < 10; i += 1) {
@@ -433,27 +445,19 @@ test("a forged forwarding header cannot open a new hourly allowance", async () =
     assert.equal(n, 10);
   } finally {
     globalThis.fetch = original;
-    delete process.env.RETELL_API_KEY;
+    delete process.env.OPENAI_API_KEY;
   }
 });
 
 test("a fresh address still stops at the global hourly cap", async () => {
-  process.env.RETELL_API_KEY = "test-key-not-real";
+  process.env.OPENAI_API_KEY = "test-key-not-real";
   const original = globalThis.fetch;
   let n = 0;
   globalThis.fetch = async (input) => {
     const url = String(input);
-    if (!url.includes("create-web-call")) throw new Error(`unexpected fetch ${url}`);
+    if (url !== CLIENT_SECRET_URL) throw new Error(`unexpected fetch ${url}`);
     n += 1;
-    return Response.json(
-      {
-        call_id: `call_globl${String(n).padStart(6, "0")}`,
-        access_token: "join-token",
-        transport: "gateway",
-        ice_servers: [],
-      },
-      { status: 201 },
-    );
+    return Response.json({ value: "ek_globalsecret" }, { status: 200 });
   };
   try {
     const { sql } = await import("../src/lib/db.ts");
@@ -474,7 +478,7 @@ test("a fresh address still stops at the global hourly cap", async () => {
     assert.equal(n, room);
   } finally {
     globalThis.fetch = original;
-    delete process.env.RETELL_API_KEY;
+    delete process.env.OPENAI_API_KEY;
   }
 });
 
