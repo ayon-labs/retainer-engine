@@ -1,6 +1,7 @@
 import { clientIp, hashIp, json, PayloadError, readJson, rejectCrossSite } from "@/lib/http";
+import { CALLS_PER_HOUR } from "@/lib/limits";
 import { createWebCall, MISSING_KEY_MESSAGE, RetellError, retellKey } from "@/lib/retell";
-import { releaseAttempt, saveSession, takeAttempt } from "@/lib/sessions";
+import { hashReadToken, newReadToken, releaseAttempt, saveSession, takeAttempt } from "@/lib/sessions";
 import { resolveSetup, SetupError } from "@/lib/setup";
 
 export const dynamic = "force-dynamic";
@@ -30,14 +31,16 @@ export async function POST(request: Request) {
 
   const attempt = await takeAttempt(hashIp(clientIp(request)));
   if (!attempt.ok) {
-    return json(
-      { error: "You've started 10 practice calls in the last hour. Try again later." },
-      429,
-    );
+    const error =
+      attempt.reason === "global"
+        ? "Practice calls are full for this hour. Try again later."
+        : `You've started ${CALLS_PER_HOUR} practice calls in the last hour. Try again later.`;
+    return json({ error }, 429);
   }
 
   try {
     const created = await createWebCall(setup);
+    const readToken = newReadToken();
     try {
       await saveSession({
         callId: created.callId,
@@ -45,6 +48,7 @@ export async function POST(request: Request) {
         difficulty: setup.difficulty,
         archetype: setup.archetype,
         callType: setup.callType,
+        readTokenHash: hashReadToken(readToken),
       });
     } catch (error) {
       console.error("session save failed");
@@ -52,6 +56,7 @@ export async function POST(request: Request) {
     return json({
       call_id: created.callId,
       access_token: created.accessToken,
+      read_token: readToken,
       transport: created.transport,
       ice_servers: created.iceServers,
       prospect_name: setup.prospect.name,

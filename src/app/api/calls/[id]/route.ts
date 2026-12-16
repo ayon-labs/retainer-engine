@@ -1,6 +1,6 @@
-import { json } from "@/lib/http";
+import { json, readSessionToken } from "@/lib/http";
 import { fetchCall, RetellError, retellKey } from "@/lib/retell";
-import { getSession, saveScore } from "@/lib/sessions";
+import { getSession, readTokenMatches, saveScore } from "@/lib/sessions";
 import { readStoredAnalysis } from "@/lib/scorecard";
 
 export const dynamic = "force-dynamic";
@@ -8,12 +8,14 @@ export const runtime = "nodejs";
 
 const CALL_ID = /^call_[A-Za-z0-9]{8,80}$/;
 
-export async function GET(_request: Request, context: { params: Promise<{ id: string }> }) {
+export async function GET(request: Request, context: { params: Promise<{ id: string }> }) {
   const { id } = await context.params;
   if (!CALL_ID.test(id)) return json({ error: "That call id isn't valid." }, 400);
 
   const session = await getSession(id);
-  if (!session) return json({ error: "That practice call isn't on this server." }, 404);
+  if (!session || !readTokenMatches(session.read_token_hash, readSessionToken(request))) {
+    return json({ error: "That practice call isn't on this server." }, 404);
+  }
 
   const stored = readStoredAnalysis(session.analysis);
   if (stored?.scorecard) {

@@ -2,9 +2,10 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { before, test } from "node:test";
 import { rms, TALK_THRESHOLD } from "../src/lib/audio-level.ts";
-import { hashIp } from "../src/lib/http.ts";
+import { clientIp, hashIp } from "../src/lib/http.ts";
 import { difficultyLabel } from "../src/lib/labels.ts";
-import { CALL_CAP_MS, CALLS_PER_HOUR } from "../src/lib/limits.ts";
+import { CALL_CAP_MS, CALLS_GLOBAL_PER_HOUR, CALLS_PER_HOUR } from "../src/lib/limits.ts";
+import { publicSetterName } from "../src/lib/names.ts";
 import { BOTTLENECKS, PROSPECTS } from "../src/lib/prospects.ts";
 import { AGENT_ID, CREATE_WEB_CALL_URL, MISSING_KEY_MESSAGE, retellCreateBody } from "../src/lib/retell.ts";
 import { scoreFromCustom, turnsFromCall } from "../src/lib/scorecard.ts";
@@ -39,9 +40,38 @@ test("difficulty labels match the practice bands", () => {
   assert.equal(difficultyLabel(10), "Brutal");
 });
 
-test("practice calls cap at 20 minutes and 10 starts an hour", () => {
+test("practice calls cap at 20 minutes, 10 starts an address, and 60 for the app", () => {
   assert.equal(CALL_CAP_MS, 20 * 60 * 1000);
   assert.equal(CALLS_PER_HOUR, 10);
+  assert.equal(CALLS_GLOBAL_PER_HOUR, 60);
+});
+
+test("leaderboard names keep the first name and last initial", () => {
+  assert.equal(publicSetterName("Amina Cole"), "Amina C.");
+  assert.equal(publicSetterName("Mary Jane Watson"), "Mary W.");
+  assert.equal(publicSetterName("Amina"), "Amina");
+});
+
+test("the rate limit uses the platform address, not a forged forwarding header", () => {
+  const forged = new Request("http://localhost/api/calls", {
+    headers: {
+      "x-forwarded-for": "198.51.100.8, 203.0.113.9",
+      "x-real-ip": "198.51.100.8",
+      "x-vercel-forwarded-for": "203.0.113.9",
+    },
+  });
+  assert.equal(clientIp(forged), "203.0.113.9");
+  assert.equal(hashIp(clientIp(forged)).includes("203.0.113.9"), false);
+
+  const onlyForwarded = new Request("http://localhost/api/calls", {
+    headers: { "x-forwarded-for": "198.51.100.8" },
+  });
+  assert.equal(clientIp(onlyForwarded), "unknown");
+
+  const realOnly = new Request("http://localhost/api/calls", {
+    headers: { "x-real-ip": "203.0.113.15" },
+  });
+  assert.equal(clientIp(realOnly), "203.0.113.15");
 });
 
 test("prospects are the fictional list, never a caller-supplied name", () => {
@@ -154,6 +184,9 @@ test("the browser never sees the Retell API key or the create URL", () => {
   assert.match(client, /new sdk\.RetellWebClient\(\)/);
   assert.match(client, /callId: body\.call_id/);
   assert.match(client, /accessToken: body\.access_token/);
+  assert.match(client, /\[READ_TOKEN_HEADER\]: token/);
+  assert.equal(client.includes("read_token="), false);
+  assert.match(readFileSync("src/lib/session-token.ts", "utf8"), /x-practice-token/);
   assert.match(client, /iceServers = body\.ice_servers/);
   assert.match(client, /transport: body\.transport === "livekit" \? "livekit" : "gateway"/);
 });
@@ -223,20 +256,28 @@ test("a start call posts the v3 body and returns the join fields", async () => {
     assert.equal(typeof variables.form_bottleneck, "string");
     assert.equal(body.call_id, "call_teststart01");
     assert.equal(body.access_token, "join-token");
+    assert.equal(typeof body.read_token, "string");
+    assert.ok(body.read_token.length >= 20);
     assert.equal(body.transport, "gateway");
     assert.deepEqual(body.ice_servers, [{ urls: "stun:stun.l.google.com:19302", username: "u", credential: "c" }]);
     assert.equal(body.form_bottleneck, undefined);
     assert.equal(JSON.stringify(body).includes("test-key-not-real"), false);
     assert.equal(body.setter_name, undefined);
 
-    const detail = await GET(new Request("http://localhost/api/calls/call_teststart01"), {
+    const detail = await GET(scoreRequest("call_teststart01", body.read_token), {
       params: Promise.resolve({ id: "call_teststart01" }),
     });
     assert.equal(detail.status, 200);
     const pending = await detail.json();
     assert.equal(pending.ready, false);
 
-    const unknown = await GET(new Request("http://localhost/api/calls/call_notours0001"), {
+    const hidden = await GET(new Request("http://localhost/api/calls/call_teststart01"), {
+      params: Promise.resolve({ id: "call_teststart01" }),
+    });
+    assert.equal(hidden.status, 404);
+    assert.equal((await hidden.json()).scorecard, undefined);
+
+    const unknown = await GET(scoreRequest("call_notours0001", body.read_token), {
       params: Promise.resolve({ id: "call_notours0001" }),
     });
     assert.equal(unknown.status, 404);
@@ -294,16 +335,19 @@ test("scoring stores the scorecard and the eleventh call in an hour is refused",
   };
   try {
     const ip = "203.0.113.44";
+    let firstToken = "";
     for (let i = 0; i < 10; i += 1) {
       const response = await POST(
         request({ setterName: "Amina Cole", difficulty: 5, archetype: "random", prospectId: "p01" }, ip),
       );
       assert.equal(response.status, 200, `call ${i + 1}`);
+      if (i === 0) firstToken = ((await response.json()) as { read_token: string }).read_token;
     }
     const blocked = await POST(
       request({ setterName: "Amina Cole", difficulty: 5, archetype: "random", prospectId: "p01" }, ip),
     );
     assert.equal(blocked.status, 429);
+    assert.match((await blocked.json()).error, /10 practice calls/);
     assert.equal(creates, 10);
 
     const cross = await POST(
@@ -319,7 +363,7 @@ test("scoring stores the scorecard and the eleventh call in an hour is refused",
     );
     assert.equal(cross.status, 403);
 
-    const first = await GET(new Request("http://localhost/api/calls/call_rate00001x"), {
+    const first = await GET(scoreRequest("call_rate00001x", firstToken), {
       params: Promise.resolve({ id: "call_rate00001x" }),
     });
     const scored = await first.json();
@@ -330,17 +374,27 @@ test("scoring stores the scorecard and the eleventh call in an hour is refused",
     assert.equal(scored.transcript[0].content, "This is Maren Quill.");
     assert.equal(JSON.stringify(scored).includes("test-key-not-real"), false);
 
-    const again = await GET(new Request("http://localhost/api/calls/call_rate00001x"), {
+    const again = await GET(scoreRequest("call_rate00001x", firstToken), {
       params: Promise.resolve({ id: "call_rate00001x" }),
     });
     assert.equal((await again.json()).ready, true);
 
+    const stolen = await GET(scoreRequest("call_rate00001x", "not-the-session-token-value"), {
+      params: Promise.resolve({ id: "call_rate00001x" }),
+    });
+    assert.equal(stolen.status, 404);
+    const stolenBody = await stolen.json();
+    assert.equal(stolenBody.transcript, undefined);
+    assert.equal(stolenBody.scorecard, undefined);
+
     const { leaderboard } = await import("../src/lib/sessions.ts");
     const board = await leaderboard();
-    const amina = board.setters.find((setter) => setter.setterName === "Amina Cole");
+    const amina = board.setters.find((setter) => setter.setterName === "Amina C.");
     assert.ok(amina);
     assert.equal(amina.average, 7);
     assert.ok(amina.bookedCalls >= 1);
+    assert.equal(JSON.stringify(board).includes("Cole"), false);
+    assert.equal(board.recent.some((row) => row.setterName === "Amina Cole"), false);
     assert.equal(board.recent.some((row) => "callId" in row), false);
   } finally {
     globalThis.fetch = original;
@@ -348,13 +402,112 @@ test("scoring stores the scorecard and the eleventh call in an hour is refused",
   }
 });
 
+test("a forged forwarding header cannot open a new hourly allowance", async () => {
+  process.env.RETELL_API_KEY = "test-key-not-real";
+  const original = globalThis.fetch;
+  let n = 0;
+  globalThis.fetch = async (input) => {
+    const url = String(input);
+    if (!url.includes("create-web-call")) throw new Error(`unexpected fetch ${url}`);
+    n += 1;
+    return Response.json(
+      {
+        call_id: `call_forge${String(n).padStart(6, "0")}`,
+        access_token: "join-token",
+        transport: "gateway",
+        ice_servers: [],
+      },
+      { status: 201 },
+    );
+  };
+  try {
+    for (let i = 0; i < 10; i += 1) {
+      const response = await POST(
+        forgedRequest({ setterName: "Amina Cole", difficulty: 4 }, `198.51.100.${i + 1}`),
+      );
+      assert.equal(response.status, 200, `forged ${i + 1}`);
+    }
+    const blocked = await POST(forgedRequest({ setterName: "Amina Cole", difficulty: 4 }, "198.51.100.250"));
+    assert.equal(blocked.status, 429);
+    assert.match((await blocked.json()).error, /10 practice calls/);
+    assert.equal(n, 10);
+  } finally {
+    globalThis.fetch = original;
+    delete process.env.RETELL_API_KEY;
+  }
+});
+
+test("a fresh address still stops at the global hourly cap", async () => {
+  process.env.RETELL_API_KEY = "test-key-not-real";
+  const original = globalThis.fetch;
+  let n = 0;
+  globalThis.fetch = async (input) => {
+    const url = String(input);
+    if (!url.includes("create-web-call")) throw new Error(`unexpected fetch ${url}`);
+    n += 1;
+    return Response.json(
+      {
+        call_id: `call_globl${String(n).padStart(6, "0")}`,
+        access_token: "join-token",
+        transport: "gateway",
+        ice_servers: [],
+      },
+      { status: 201 },
+    );
+  };
+  try {
+    const { sql } = await import("../src/lib/db.ts");
+    const existing = await sql<{ n: number | string }>(
+      `select count(*)::int as n from call_attempts where created_at > now() - interval '1 hour'`,
+    );
+    const room = CALLS_GLOBAL_PER_HOUR - Number(existing[0]?.n ?? 0);
+    assert.ok(room > 0);
+    assert.ok(room < CALLS_GLOBAL_PER_HOUR);
+    for (let i = 0; i < room; i += 1) {
+      const ip = `192.0.2.${(i % 200) + 1}`;
+      const response = await POST(request({ setterName: "Amina Cole", difficulty: 4 }, ip));
+      assert.equal(response.status, 200, `global ${i + 1}`);
+    }
+    const blocked = await POST(request({ setterName: "Amina Cole", difficulty: 4 }, "203.0.113.199"));
+    assert.equal(blocked.status, 429);
+    assert.match((await blocked.json()).error, /full for this hour/);
+    assert.equal(n, room);
+  } finally {
+    globalThis.fetch = original;
+    delete process.env.RETELL_API_KEY;
+  }
+});
+
 function request(body: unknown, ip = "203.0.113.20") {
+  spoofN += 1;
+  const spoof = `10.1.1.${(spoofN % 200) + 1}`;
   return new Request("http://localhost/api/calls", {
     method: "POST",
     headers: {
       "content-type": "application/json",
-      "x-forwarded-for": ip,
+      "x-vercel-forwarded-for": ip,
+      "x-real-ip": spoof,
+      "x-forwarded-for": `${spoof}, ${ip}`,
     },
     body: JSON.stringify(body),
   });
 }
+
+function forgedRequest(body: unknown, forwarded: string) {
+  return new Request("http://localhost/api/calls", {
+    method: "POST",
+    headers: {
+      "content-type": "application/json",
+      "x-forwarded-for": forwarded,
+    },
+    body: JSON.stringify(body),
+  });
+}
+
+function scoreRequest(id: string, token: string) {
+  return new Request(`http://localhost/api/calls/${id}`, {
+    headers: { "x-practice-token": token },
+  });
+}
+
+let spoofN = 0;

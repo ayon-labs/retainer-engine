@@ -13,6 +13,7 @@ import {
   formatScore,
 } from "@/lib/labels";
 import { CALL_CAP_MS } from "@/lib/limits";
+import { READ_TOKEN_HEADER } from "@/lib/session-token";
 
 type ProspectCard = { id: string; name: string; firm: string; market: string };
 
@@ -35,6 +36,7 @@ type Phase = "setup" | "connecting" | "live" | "scoring" | "done";
 type CreateBody = {
   call_id: string;
   access_token: string;
+  read_token: string;
   transport?: string;
   ice_servers?: RTCIceServer[];
   prospect_name: string;
@@ -52,6 +54,7 @@ const NAME_KEY = "setter-practice-name";
 
 type SavedSession = {
   callId: string;
+  readToken: string;
   setterName: string;
   prospectName: string;
   firmName: string;
@@ -90,6 +93,7 @@ export function PracticeConsole() {
   const youTimer = useRef<number>(0);
   const capTriggered = useRef(false);
   const starting = useRef(false);
+  const readTokenRef = useRef("");
 
   useEffect(() => {
     const savedName = sessionStorage.getItem(NAME_KEY);
@@ -99,10 +103,11 @@ export function PracticeConsole() {
     if (!raw) return;
     try {
       const saved = JSON.parse(raw) as SavedSession;
-      if (!saved.callId || Date.now() - saved.startedAt > 6 * 60 * 60 * 1000) return;
+      if (!saved.callId || !saved.readToken || Date.now() - saved.startedAt > 6 * 60 * 60 * 1000) return;
       setRound(saved);
+      readTokenRef.current = saved.readToken;
       setPhase("scoring");
-      beginPoll(saved.callId);
+      beginPoll(saved.callId, saved.readToken);
     } catch {
       sessionStorage.removeItem(SESSION_KEY);
     }
@@ -145,20 +150,21 @@ export function PracticeConsole() {
     sessionStorage.setItem(NAME_KEY, saved.setterName);
   }
 
-  function beginPoll(callId: string) {
+  function beginPoll(callId: string, token: string) {
     pollAbort.current?.abort();
     const controller = new AbortController();
     pollAbort.current = controller;
-    void pollScore(callId, controller.signal);
+    void pollScore(callId, token, controller.signal);
   }
 
-  async function pollScore(callId: string, signal: AbortSignal) {
+  async function pollScore(callId: string, token: string, signal: AbortSignal) {
     const deadline = Date.now() + 4 * 60 * 1000;
     while (Date.now() < deadline && !signal.aborted) {
       try {
         const response = await fetch(`/api/calls/${encodeURIComponent(callId)}`, {
           cache: "no-store",
           signal,
+          headers: { [READ_TOKEN_HEADER]: token },
         });
         const body = (await response.json()) as {
           ready?: boolean;
@@ -239,7 +245,7 @@ export function PracticeConsole() {
     connectedRef.current = false;
     if (reason) setNotice(reason);
     setPhase("scoring");
-    if (callIdRef.current) beginPoll(callIdRef.current);
+    if (callIdRef.current) beginPoll(callIdRef.current, readTokenRef.current);
   }
 
   async function startCall() {
@@ -272,13 +278,15 @@ export function PracticeConsole() {
         }),
       });
       const body = (await response.json()) as CreateBody;
-      if (!response.ok || !body.call_id || !body.access_token) {
+      if (!response.ok || !body.call_id || !body.access_token || !body.read_token) {
         setError(body.error || "The practice call didn't start.");
         setPhase("setup");
         return;
       }
+      readTokenRef.current = body.read_token;
       const saved: SavedSession = {
         callId: body.call_id,
+        readToken: body.read_token,
         setterName: name,
         prospectName: body.prospect_name,
         firmName: body.firm_name,
@@ -308,13 +316,13 @@ export function PracticeConsole() {
         stopMic();
         setProspectTalking(false);
         setPhase("scoring");
-        beginPoll(body.call_id);
+        beginPoll(body.call_id, body.read_token);
       });
       client.on("error", (err: unknown) => {
         setError(friendlyCallError(err));
         if (!connectedRef.current) {
           setPhase("scoring");
-          beginPoll(body.call_id);
+          beginPoll(body.call_id, body.read_token);
         }
       });
       client.on("audio", (samples: unknown) => {
@@ -336,7 +344,7 @@ export function PracticeConsole() {
     } catch (err) {
       setError(friendlyCallError(err));
       setPhase(callIdRef.current ? "scoring" : "setup");
-      if (callIdRef.current) beginPoll(callIdRef.current);
+      if (callIdRef.current) beginPoll(callIdRef.current, readTokenRef.current);
     } finally {
       starting.current = false;
     }
