@@ -16,7 +16,6 @@ import {
   REALTIME_MODEL,
   realtimeSession,
   realtimeVoice,
-  SCORE_MODEL,
 } from "../src/lib/openai.ts";
 import { fillPrompt } from "../src/lib/prospect-prompt.ts";
 import { realtimeFailureMessage } from "../src/lib/realtime-error.ts";
@@ -140,7 +139,17 @@ test("a chosen prospect id is the person sent to Retell", () => {
   const instructions = fillPrompt(setup);
   assert.equal(instructions.includes("{{"), false);
   assert.match(instructions, /You are a man/);
+  assert.match(instructions, /^# Speech style/);
+  assert.match(instructions, /This is Nico\./);
+  assert.match(instructions, /Never say "great question"/);
   assert.match(instructions, /Nico Vale/);
+  const spoken = realtimeSession(setup);
+  assert.equal(spoken.model, REALTIME_MODEL);
+  assert.equal(spoken.max_output_tokens, 200);
+  assert.equal(spoken.audio.input.turn_detection.type, "semantic_vad");
+  assert.equal(spoken.audio.input.turn_detection.eagerness, "high");
+  assert.equal(spoken.audio.input.noise_reduction.type, "near_field");
+  assert.equal(spoken.audio.output.voice, MALE_REALTIME_VOICE);
   assert.equal(realtimeVoice(setup.prospect.gender), MALE_REALTIME_VOICE);
   assert.equal(realtimeSession(setup).audio.output.voice, MALE_REALTIME_VOICE);
   assert.match(instructions, /Vale & Ironwood Injury/);
@@ -301,6 +310,9 @@ test("a start call mints an ephemeral realtime secret and hides the API key", as
     const session = (seen.payload?.session ?? {}) as Record<string, unknown>;
     assert.equal(session.model, REALTIME_MODEL);
     assert.equal((session.audio as { output?: { voice?: string } }).output?.voice, FEMALE_REALTIME_VOICE);
+    assert.equal((session.audio as { input?: { turn_detection?: { type?: string; eagerness?: string } } }).input?.turn_detection?.type, "semantic_vad");
+    assert.equal((session.audio as { input?: { turn_detection?: { eagerness?: string } } }).input?.turn_detection?.eagerness, "high");
+    assert.equal(session.max_output_tokens, 200);
     const instructions = String(session.instructions);
     assert.match(instructions, /You are a woman/);
     assert.match(instructions, /Maren Quill/);

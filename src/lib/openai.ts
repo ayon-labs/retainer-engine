@@ -6,6 +6,7 @@ import type { ProspectGender } from "@/lib/prospects";
 import type { Setup } from "@/lib/setup";
 
 export const REALTIME_MODEL = "gpt-realtime-2.1";
+export const MAX_RESPONSE_TOKENS = 200;
 export const MALE_REALTIME_VOICE = "cedar";
 export const FEMALE_REALTIME_VOICE = "marin";
 
@@ -43,14 +44,21 @@ export function realtimeSession(setup: Setup) {
     type: "realtime",
     model: REALTIME_MODEL,
     instructions: fillPrompt(setup),
+    max_output_tokens: MAX_RESPONSE_TOKENS,
     tools: [END_CALL_TOOL],
     tool_choice: "auto",
     audio: {
       input: {
         transcription: { model: "gpt-4o-mini-transcribe", language: "en" },
-        turn_detection: { type: "server_vad" },
+        noise_reduction: { type: "near_field" },
+        turn_detection: {
+          type: "semantic_vad",
+          eagerness: "high",
+          create_response: true,
+          interrupt_response: true,
+        },
       },
-        output: { voice: realtimeVoice(setup.prospect.gender) },
+      output: { voice: realtimeVoice(setup.prospect.gender) },
     },
   };
 }

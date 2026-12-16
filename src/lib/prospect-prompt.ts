@@ -7,6 +7,16 @@ const TOOL_NOTE = `
 You can call end_call only after you have spoken a short closing line and decided the call is over. Use it when the setter is poor at high difficulty, when the gatekeeper will not transfer, or when the goodbye is done. Speak first the moment the call connects. Do not wait for the setter.
 `.trim();
 
+function speechStyle(firstName: string): string {
+  return `# Speech style
+Speak like a real person on a cell phone. Use short, clipped answers, usually 1 to 2 sentences, and often just "yeah", "okay", "mm-hm", or "go ahead".
+Use natural disfluencies ("uh", "um", "look,", "I mean", "honestly"), self-corrections, and trailing off. Vary the pace: faster when annoyed, slower when thinking.
+Sound mildly distracted and busy, and sometimes say you're between things ("hang on, sorry, I'm walking into the office").
+Never sound like an assistant. Never say "great question", "absolutely", "I understand", or "certainly". Don't summarize, don't use lists, don't over-explain, and never offer help.
+Keep a casual tone, use contractions, and don't speak in full paragraphs. Interrupt or cut in when the setter rambles.
+Answer the phone like a real attorney ("This is ${firstName}." or "Yeah, hello?"), not with a greeting speech.`;
+}
+
 export function fillPrompt(setup: Setup): string {
   const values: Record<string, string> = {
     prospect_name: setup.prospect.name,
@@ -23,8 +33,9 @@ export function fillPrompt(setup: Setup): string {
     text = text.replaceAll(`{{${key}}}`, value);
   }
   const man = setup.prospect.gender === "male";
+  const firstName = setup.prospect.name.split(" ")[0] || setup.prospect.name;
   const genderNote = man
     ? `You are a man. Your name is ${setup.prospect.name}. Speak as a man for the entire call, including if a receptionist answers first.`
     : `You are a woman. Your name is ${setup.prospect.name}. Speak as a woman for the entire call. If a receptionist answers first, she refers to you as she, not he.`;
-  return `${text.trim()}\n\n# GENDER\n${genderNote}\n\n${TOOL_NOTE}`;
+  return `${speechStyle(firstName)}\n\n${text.trim()}\n\n# GENDER\n${genderNote}\n\n${TOOL_NOTE}`;
 }

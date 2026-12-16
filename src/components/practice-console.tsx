@@ -14,6 +14,7 @@ import {
   formatScore,
 } from "@/lib/labels";
 import { CALL_CAP_MS } from "@/lib/limits";
+import { startRoomTone } from "@/lib/room-tone";
 import { READ_TOKEN_HEADER } from "@/lib/session-token";
 
 type ProspectCard = { id: string; name: string; firm: string; market: string };
@@ -72,6 +73,7 @@ export function PracticeConsole() {
   const [archetype, setArchetype] = useState("random");
   const [callType, setCallType] = useState("opt_in");
   const [gatekeeper, setGatekeeper] = useState(false);
+  const [ambience, setAmbience] = useState(true);
   const [prospect, setProspect] = useState<ProspectCard | null>(null);
   const [phase, setPhase] = useState<Phase>("setup");
   const [error, setError] = useState("");
@@ -87,6 +89,9 @@ export function PracticeConsole() {
   const connectionRef = useRef<PracticeConnection | null>(null);
   const liveRef = useRef<LiveState>(emptyLive());
   const endingRef = useRef(false);
+  const ambienceRef = useRef(true);
+  const stopToneRef = useRef<(() => void) | null>(null);
+  ambienceRef.current = ambience;
   const callIdRef = useRef("");
   const connectedRef = useRef(false);
   const pollAbort = useRef<AbortController | null>(null);
@@ -117,6 +122,7 @@ export function PracticeConsole() {
     }
     return () => {
       pollAbort.current?.abort();
+      stopToneRef.current?.();
       stopMicRef.current?.();
       connectionRef.current?.stop();
     };
@@ -238,6 +244,21 @@ export function PracticeConsole() {
     }
   }
 
+  function stopTone() {
+    stopToneRef.current?.();
+    stopToneRef.current = null;
+  }
+
+  function setTone(on: boolean) {
+    setAmbience(on);
+    ambienceRef.current = on;
+    if (!on) {
+      stopTone();
+      return;
+    }
+    if (connectedRef.current && !stopToneRef.current) stopToneRef.current = startRoomTone();
+  }
+
   function stopMic() {
     window.clearTimeout(youTimer.current);
     window.clearTimeout(prospectTimer.current);
@@ -278,6 +299,7 @@ export function PracticeConsole() {
     const turns = liveRef.current.turns;
     connectionRef.current?.stop();
     connectionRef.current = null;
+    stopTone();
     stopMic();
     connectedRef.current = false;
     if (reason) setNotice(reason);
@@ -349,6 +371,7 @@ export function PracticeConsole() {
           setStartedAt(Date.now());
           setPhase("live");
           setError("");
+          if (ambienceRef.current && !stopToneRef.current) stopToneRef.current = startRoomTone();
         },
         onLocalStream: (stream) => watchLevel(stream, setYouTalking, youTimer),
         onRemoteStream: (stream) => watchLevel(stream, setProspectTalking, prospectTimer),
@@ -386,6 +409,7 @@ export function PracticeConsole() {
     pollAbort.current?.abort();
     connectionRef.current?.stop();
     connectionRef.current = null;
+    stopTone();
     stopMic();
     callIdRef.current = "";
     connectedRef.current = false;
@@ -502,6 +526,23 @@ export function PracticeConsole() {
           </div>
           {gatekeeper ? <p className="note">The call starts with the receptionist.</p> : null}
 
+          <div className="switch-row">
+            <span id="ambience-label" className="label">
+              Background
+            </span>
+            <button
+              type="button"
+              className={ambience ? "switch on" : "switch"}
+              aria-pressed={ambience}
+              aria-labelledby="ambience-label"
+              onClick={() => setTone(!ambience)}
+            >
+              <span className="knob" aria-hidden="true" />
+              {ambience ? "On" : "Off"}
+            </button>
+          </div>
+          <p className="note">Very quiet office noise, so the call feels like a phone.</p>
+
           <div className="lead">
             <span className="label">Lead card</span>
             {prospect ? (
@@ -559,6 +600,21 @@ export function PracticeConsole() {
             <p className={prospectTalking ? "meter on" : "meter"}>
               <span className={prospectTalking ? "dot talk" : "dot"} /> Prospect
             </p>
+          </div>
+          <div className="switch-row">
+            <span id="live-ambience-label" className="label">
+              Background
+            </span>
+            <button
+              type="button"
+              className={ambience ? "switch on" : "switch"}
+              aria-pressed={ambience}
+              aria-labelledby="live-ambience-label"
+              onClick={() => setTone(!ambience)}
+            >
+              <span className="knob" aria-hidden="true" />
+              {ambience ? "On" : "Off"}
+            </button>
           </div>
           {notice ? <p className="note">{notice}</p> : null}
           <p className="note">Calls cap at 20:00. Say “coach mode” at the end for spoken feedback.</p>
