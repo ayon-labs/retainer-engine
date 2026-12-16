@@ -39,7 +39,7 @@ export async function POST(request: Request) {
   }
 
   try {
-    const clientSecret = await mintClientSecret(setup, hashIp(clientIp(request)));
+    const minted = await mintClientSecret(setup, hashIp(clientIp(request)));
     const callId = newCallId();
     const readToken = newReadToken();
     try {
@@ -56,7 +56,8 @@ export async function POST(request: Request) {
     }
     return json({
       call_id: callId,
-      client_secret: clientSecret,
+      client_secret: minted.secret,
+      voice: minted.voice,
       read_token: readToken,
       prospect_name: setup.prospect.name,
       firm_name: setup.prospect.firm,

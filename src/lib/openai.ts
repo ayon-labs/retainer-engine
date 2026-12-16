@@ -2,10 +2,16 @@ import { randomBytes } from "node:crypto";
 import { fillPrompt } from "@/lib/prospect-prompt";
 import { realtimeFailureMessage } from "@/lib/realtime-error";
 import { scoreFromCustom, transcriptText, type Scorecard, type Turn } from "@/lib/scorecard";
+import type { ProspectGender } from "@/lib/prospects";
 import type { Setup } from "@/lib/setup";
 
 export const REALTIME_MODEL = "gpt-realtime-2.1";
-export const REALTIME_VOICE = "marin";
+export const MALE_REALTIME_VOICE = "cedar";
+export const FEMALE_REALTIME_VOICE = "marin";
+
+export function realtimeVoice(gender: ProspectGender): string {
+  return gender === "male" ? MALE_REALTIME_VOICE : FEMALE_REALTIME_VOICE;
+}
 export const SCORE_MODEL = "gpt-4.1";
 export const CLIENT_SECRET_URL = "https://api.openai.com/v1/realtime/client_secrets";
 export const CHAT_URL = "https://api.openai.com/v1/chat/completions";
@@ -44,7 +50,7 @@ export function realtimeSession(setup: Setup) {
         transcription: { model: "gpt-4o-mini-transcribe", language: "en" },
         turn_detection: { type: "server_vad" },
       },
-      output: { voice: REALTIME_VOICE },
+        output: { voice: realtimeVoice(setup.prospect.gender) },
     },
   };
 }
@@ -58,7 +64,7 @@ export class OpenAIError extends Error {
   }
 }
 
-export async function mintClientSecret(setup: Setup, safetyId: string): Promise<string> {
+export async function mintClientSecret(setup: Setup, safetyId: string): Promise<{ secret: string; voice: string }> {
   const key = openaiKey();
   if (!key) throw new OpenAIError(503, MISSING_KEY_MESSAGE);
   let response: Response;
@@ -88,7 +94,15 @@ export async function mintClientSecret(setup: Setup, safetyId: string): Promise<
   if (typeof value !== "string" || !value.startsWith("ek_")) {
     throw new OpenAIError(502, "The practice line didn't return a call token.");
   }
-  return value;
+  const echoed = echoedVoice(payload);
+  return { secret: value, voice: echoed || realtimeVoice(setup.prospect.gender) };
+}
+
+function echoedVoice(payload: unknown): string {
+  if (!payload || typeof payload !== "object") return "";
+  const session = (payload as { session?: { audio?: { output?: { voice?: unknown } } } }).session;
+  const voice = session?.audio?.output?.voice;
+  return typeof voice === "string" ? voice : "";
 }
 
 const SCORE_SCHEMA = {

@@ -1,34 +1,37 @@
 import { ARCHETYPES, type ArchetypeId } from "@/lib/labels";
 
+export type ProspectGender = "male" | "female";
+
 export type Prospect = {
   id: string;
   name: string;
+  gender: ProspectGender;
   firm: string;
   market: string;
 };
 
-// Invented people and firms. Markets are real US cities so the call sounds local.
+// Invented people and firms. Fourteen of twenty first names are male.
 export const PROSPECTS: readonly Prospect[] = [
-  { id: "p01", name: "Calder Voss", firm: "Voss & Bramble Injury", market: "Phoenix, Arizona" },
-  { id: "p02", name: "Maren Quill", firm: "Quill & Northwind Law", market: "Denver, Colorado" },
-  { id: "p03", name: "Ellis Bram", firm: "Bram Hollow Injury Counsel", market: "Tampa, Florida" },
-  { id: "p04", name: "Soren Peck", firm: "Peck & Ridgeline Law", market: "Nashville, Tennessee" },
-  { id: "p05", name: "Willa Cotter", firm: "Cotter & Copperline Injury", market: "Charlotte, North Carolina" },
-  { id: "p06", name: "Harlow Dunn", firm: "Dunn & Saltmarsh Law", market: "Charleston, South Carolina" },
-  { id: "p07", name: "Nico Vale", firm: "Vale & Ironwood Injury", market: "Las Vegas, Nevada" },
-  { id: "p08", name: "Tess Morrow", firm: "Morrow & Cinder Law", market: "Portland, Oregon" },
-  { id: "p09", name: "Jules Crowe", firm: "Crowe & Paperbark Injury", market: "Atlanta, Georgia" },
-  { id: "p10", name: "Rhett Solano", firm: "Solano & Bayglass Law", market: "San Diego, California" },
-  { id: "p11", name: "Ida Kestrel", firm: "Kestrel & Lowtide Injury", market: "Miami, Florida" },
-  { id: "p12", name: "Penn Arrowsmith", firm: "Arrowsmith & Fieldstone Law", market: "Columbus, Ohio" },
-  { id: "p13", name: "Lila Brant", firm: "Brant & Oakwhistle Injury", market: "Kansas City, Missouri" },
-  { id: "p14", name: "Amos Greer", firm: "Greer & Lanternwick Law", market: "Houston, Texas" },
-  { id: "p15", name: "Nova Pell", firm: "Pell & Driftwood Injury", market: "Seattle, Washington" },
-  { id: "p16", name: "Caleb Yarrow", firm: "Yarrow & Stonepier Law", market: "Chicago, Illinois" },
-  { id: "p17", name: "Freya Moss", firm: "Moss & Kindling Injury", market: "Minneapolis, Minnesota" },
-  { id: "p18", name: "Otto Langham", firm: "Langham & Redcedar Law", market: "Raleigh, North Carolina" },
-  { id: "p19", name: "Sable Ortiz", firm: "Ortiz & Highmesa Injury", market: "Albuquerque, New Mexico" },
-  { id: "p20", name: "Arlo Pender", firm: "Pender & Glassharbor Law", market: "Dallas, Texas" },
+  { id: "p01", name: "Calder Voss", gender: "male", firm: "Voss & Bramble Injury", market: "Phoenix, Arizona" },
+  { id: "p02", name: "Maren Quill", gender: "female", firm: "Quill & Northwind Law", market: "Denver, Colorado" },
+  { id: "p03", name: "Ellis Bram", gender: "male", firm: "Bram Hollow Injury Counsel", market: "Tampa, Florida" },
+  { id: "p04", name: "Soren Peck", gender: "male", firm: "Peck & Ridgeline Law", market: "Nashville, Tennessee" },
+  { id: "p05", name: "Willa Cotter", gender: "female", firm: "Cotter & Copperline Injury", market: "Charlotte, North Carolina" },
+  { id: "p06", name: "Holden Dunn", gender: "male", firm: "Dunn & Saltmarsh Law", market: "Charleston, South Carolina" },
+  { id: "p07", name: "Nico Vale", gender: "male", firm: "Vale & Ironwood Injury", market: "Las Vegas, Nevada" },
+  { id: "p08", name: "Tess Morrow", gender: "female", firm: "Morrow & Cinder Law", market: "Portland, Oregon" },
+  { id: "p09", name: "Jules Crowe", gender: "male", firm: "Crowe & Paperbark Injury", market: "Atlanta, Georgia" },
+  { id: "p10", name: "Rhett Solano", gender: "male", firm: "Solano & Bayglass Law", market: "San Diego, California" },
+  { id: "p11", name: "Ida Kestrel", gender: "female", firm: "Kestrel & Lowtide Injury", market: "Miami, Florida" },
+  { id: "p12", name: "Penn Arrowsmith", gender: "male", firm: "Arrowsmith & Fieldstone Law", market: "Columbus, Ohio" },
+  { id: "p13", name: "Lila Brant", gender: "female", firm: "Brant & Oakwhistle Injury", market: "Kansas City, Missouri" },
+  { id: "p14", name: "Amos Greer", gender: "male", firm: "Greer & Lanternwick Law", market: "Houston, Texas" },
+  { id: "p15", name: "Nolan Pell", gender: "male", firm: "Pell & Driftwood Injury", market: "Seattle, Washington" },
+  { id: "p16", name: "Caleb Yarrow", gender: "male", firm: "Yarrow & Stonepier Law", market: "Chicago, Illinois" },
+  { id: "p17", name: "Freya Moss", gender: "female", firm: "Moss & Kindling Injury", market: "Minneapolis, Minnesota" },
+  { id: "p18", name: "Otto Langham", gender: "male", firm: "Langham & Redcedar Law", market: "Raleigh, North Carolina" },
+  { id: "p19", name: "Silas Ortiz", gender: "male", firm: "Ortiz & Highmesa Injury", market: "Albuquerque, New Mexico" },
+  { id: "p20", name: "Arlo Pender", gender: "male", firm: "Pender & Glassharbor Law", market: "Dallas, Texas" },
 ];
 
 export const BOTTLENECKS = [

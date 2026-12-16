@@ -22,5 +22,9 @@ export function fillPrompt(setup: Setup): string {
   for (const [key, value] of Object.entries(values)) {
     text = text.replaceAll(`{{${key}}}`, value);
   }
-  return `${text.trim()}\n\n${TOOL_NOTE}`;
+  const man = setup.prospect.gender === "male";
+  const genderNote = man
+    ? `You are a man. Your name is ${setup.prospect.name}. Speak as a man for the entire call, including if a receptionist answers first.`
+    : `You are a woman. Your name is ${setup.prospect.name}. Speak as a woman for the entire call. If a receptionist answers first, she refers to you as she, not he.`;
+  return `${text.trim()}\n\n# GENDER\n${genderNote}\n\n${TOOL_NOTE}`;
 }

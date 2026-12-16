@@ -7,7 +7,17 @@ import { difficultyLabel } from "../src/lib/labels.ts";
 import { CALL_CAP_MS, CALLS_GLOBAL_PER_HOUR, CALLS_PER_HOUR } from "../src/lib/limits.ts";
 import { publicSetterName } from "../src/lib/names.ts";
 import { BOTTLENECKS, PROSPECTS } from "../src/lib/prospects.ts";
-import { CHAT_URL, CLIENT_SECRET_URL, MISSING_KEY_MESSAGE, REALTIME_MODEL, REALTIME_VOICE, SCORE_MODEL } from "../src/lib/openai.ts";
+import {
+  CHAT_URL,
+  CLIENT_SECRET_URL,
+  FEMALE_REALTIME_VOICE,
+  MALE_REALTIME_VOICE,
+  MISSING_KEY_MESSAGE,
+  REALTIME_MODEL,
+  realtimeSession,
+  realtimeVoice,
+  SCORE_MODEL,
+} from "../src/lib/openai.ts";
 import { fillPrompt } from "../src/lib/prospect-prompt.ts";
 import { realtimeFailureMessage } from "../src/lib/realtime-error.ts";
 import { emptyLive, noteRealtimeEvent } from "../src/lib/realtime-events.ts";
@@ -79,6 +89,15 @@ test("the rate limit uses the platform address, not a forged forwarding header",
   assert.equal(clientIp(realOnly), "203.0.113.15");
 });
 
+test("about seventy percent of prospects are men, and each name has a gender", () => {
+  assert.equal(PROSPECTS.length, 20);
+  assert.equal(PROSPECTS.filter((prospect) => prospect.gender === "male").length, 14);
+  assert.equal(PROSPECTS.filter((prospect) => prospect.gender === "female").length, 6);
+  assert.ok(PROSPECTS.every((prospect) => prospect.gender === "male" || prospect.gender === "female"));
+  assert.equal(realtimeVoice("male"), "cedar");
+  assert.equal(realtimeVoice("female"), "marin");
+});
+
 test("prospects are the fictional list, never a caller-supplied name", () => {
   const setup = resolveSetup(
     {
@@ -117,9 +136,13 @@ test("a chosen prospect id is the person sent to Retell", () => {
   assert.equal(setup.callType, "cold");
   assert.equal(setup.gatekeeper, "yes");
   assert.equal(setup.prospect.id, "p07");
+  assert.equal(setup.prospect.gender, "male");
   const instructions = fillPrompt(setup);
   assert.equal(instructions.includes("{{"), false);
+  assert.match(instructions, /You are a man/);
   assert.match(instructions, /Nico Vale/);
+  assert.equal(realtimeVoice(setup.prospect.gender), MALE_REALTIME_VOICE);
+  assert.equal(realtimeSession(setup).audio.output.voice, MALE_REALTIME_VOICE);
   assert.match(instructions, /Vale & Ironwood Injury/);
   assert.match(instructions, /Las Vegas, Nevada/);
   assert.match(instructions, /burned_skeptic/);
@@ -277,8 +300,9 @@ test("a start call mints an ephemeral realtime secret and hides the API key", as
     assert.equal(seen.authorization, "Bearer test-key-not-real");
     const session = (seen.payload?.session ?? {}) as Record<string, unknown>;
     assert.equal(session.model, REALTIME_MODEL);
-    assert.equal((session.audio as { output?: { voice?: string } }).output?.voice, REALTIME_VOICE);
+    assert.equal((session.audio as { output?: { voice?: string } }).output?.voice, FEMALE_REALTIME_VOICE);
     const instructions = String(session.instructions);
+    assert.match(instructions, /You are a woman/);
     assert.match(instructions, /Maren Quill/);
     assert.match(instructions, /referral_reliant/);
     assert.match(instructions, /end_call/);
