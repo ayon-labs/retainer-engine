@@ -1,5 +1,5 @@
 import { json, readSessionToken } from "@/lib/http";
-import { fetchCall, RetellError, retellKey } from "@/lib/retell";
+import { fetchCall, MISSING_KEY_MESSAGE, RetellError, retellKey } from "@/lib/retell";
 import { getSession, readTokenMatches, saveScore } from "@/lib/sessions";
 import { readStoredAnalysis } from "@/lib/scorecard";
 
@@ -23,7 +23,7 @@ export async function GET(request: Request, context: { params: Promise<{ id: str
   }
 
   if (!retellKey()) {
-    return json({ error: "Retell isn't connected yet, so this call can't be scored." }, 503);
+    return json({ error: MISSING_KEY_MESSAGE }, 503);
   }
 
   try {

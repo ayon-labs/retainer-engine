@@ -4,8 +4,7 @@ import { scoreFromCustom, transcriptText, turnsFromCall, type Scorecard, type Tu
 export const AGENT_ID = "agent_8c36b7f33c036d26491f5cf312";
 export const CREATE_WEB_CALL_URL = "https://api.retellai.com/v3/create-web-call";
 
-export const MISSING_KEY_MESSAGE =
-  "Retell isn't connected yet. Add RETELL_API_KEY on this chat's Secrets card. Create the key in the Retell dashboard under API keys, then start the call again.";
+export const MISSING_KEY_MESSAGE = "Practice calls are being set up. Try again in a few minutes.";
 
 export function retellKey(): string {
   return process.env.RETELL_API_KEY?.trim() ?? "";
