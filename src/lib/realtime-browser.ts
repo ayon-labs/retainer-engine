@@ -1,3 +1,5 @@
+import { realtimeFailureMessage } from "@/lib/realtime-error";
+
 export const REALTIME_CALLS_URL = "https://api.openai.com/v1/realtime/calls";
 
 export type PracticeConnection = {
@@ -75,9 +77,9 @@ export async function connectPracticeCall(options: {
         "Content-Type": "application/sdp",
       },
     });
-    if (!response.ok) throw new Error("The practice call didn't connect.");
     const answer = await response.text();
-    if (!answer.includes("v=")) throw new Error("The practice call didn't connect.");
+    if (!response.ok) throw new Error(realtimeFailureMessage(response.status, answer));
+    if (!answer.includes("v=")) throw new Error(realtimeFailureMessage(response.status, answer));
     await pc.setRemoteDescription({ type: "answer", sdp: answer });
   } catch (error) {
     local.getTracks().forEach((track) => track.stop());

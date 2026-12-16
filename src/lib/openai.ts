@@ -1,5 +1,6 @@
 import { randomBytes } from "node:crypto";
 import { fillPrompt } from "@/lib/prospect-prompt";
+import { realtimeFailureMessage } from "@/lib/realtime-error";
 import { scoreFromCustom, transcriptText, type Scorecard, type Turn } from "@/lib/scorecard";
 import type { Setup } from "@/lib/setup";
 
@@ -205,7 +206,11 @@ export async function scoreTranscript(turns: Turn[]): Promise<Scorecard> {
 
 function openaiFailure(status: number, payload: unknown): string {
   if (status === 401 || status === 403) return MISSING_KEY_MESSAGE;
-  if (status === 429) return "Practice calls are busy right now. Try again in a few minutes.";
+  if (status === 429 || status >= 400) {
+    const raw = payload && typeof payload === "object" ? JSON.stringify(payload) : "";
+    const specific = realtimeFailureMessage(status, raw);
+    if (!specific.endsWith(`(${status}).`)) return specific;
+  }
   const message =
     payload && typeof payload === "object" && typeof (payload as { error?: { message?: unknown } }).error?.message === "string"
       ? (payload as { error: { message: string } }).error.message.slice(0, 180)

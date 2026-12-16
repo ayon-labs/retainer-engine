@@ -9,6 +9,7 @@ import { publicSetterName } from "../src/lib/names.ts";
 import { BOTTLENECKS, PROSPECTS } from "../src/lib/prospects.ts";
 import { CHAT_URL, CLIENT_SECRET_URL, MISSING_KEY_MESSAGE, REALTIME_MODEL, REALTIME_VOICE, SCORE_MODEL } from "../src/lib/openai.ts";
 import { fillPrompt } from "../src/lib/prospect-prompt.ts";
+import { realtimeFailureMessage } from "../src/lib/realtime-error.ts";
 import { emptyLive, noteRealtimeEvent } from "../src/lib/realtime-events.ts";
 import { scoreFromCustom, turnsFromCall } from "../src/lib/scorecard.ts";
 import { resolveSetup } from "../src/lib/setup.ts";
@@ -125,6 +126,21 @@ test("a chosen prospect id is the person sent to Retell", () => {
   assert.match(instructions, /coach mode/);
   assert.match(instructions, /end_call/);
   assert.ok(BOTTLENECKS.some((item) => instructions.includes(item)));
+});
+
+test("a quota rejection is shown as an OpenAI billing error", () => {
+  const message = realtimeFailureMessage(
+    429,
+    JSON.stringify({
+      error: {
+        message: "You have no credits remaining. Add credits to continue using the API.",
+        type: "insufficient_quota",
+        code: "credit_balance_exhausted",
+      },
+    }),
+  );
+  assert.match(message, /no credits left/);
+  assert.match(message, /billing/i);
 });
 
 test("realtime events keep the transcript and notice end_call", () => {
