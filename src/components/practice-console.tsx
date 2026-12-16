@@ -1,0 +1,659 @@
+"use client";
+
+import { useEffect, useRef, useState } from "react";
+import type { StartCallConfig } from "retell-client-js-sdk";
+import { rms, TALK_THRESHOLD } from "@/lib/audio-level";
+import {
+  ARCHETYPES,
+  CALL_TYPES,
+  archetypeLabel,
+  bookedLabel,
+  callTypeLabel,
+  difficultyLabel,
+  formatScore,
+} from "@/lib/labels";
+import { CALL_CAP_MS } from "@/lib/limits";
+
+type ProspectCard = { id: string; name: string; firm: string; market: string };
+
+type Stage = { key: string; label: string; score: number | null };
+
+type Scorecard = {
+  booked: boolean | null;
+  decisionMakersConfirmed: boolean | null;
+  stages: Stage[];
+  overall: number | null;
+  objections: string | null;
+  biggestMistake: string | null;
+  whatToSayInstead: string | null;
+};
+
+type Turn = { role: "agent" | "user"; content: string };
+
+type Phase = "setup" | "connecting" | "live" | "scoring" | "done";
+
+type CreateBody = {
+  call_id: string;
+  access_token: string;
+  transport?: string;
+  ice_servers?: RTCIceServer[];
+  prospect_name: string;
+  firm_name: string;
+  market: string;
+  archetype: string;
+  call_type: string;
+  difficulty: string;
+  gatekeeper: "yes" | "no";
+  error?: string;
+};
+
+const SESSION_KEY = "setter-practice-session";
+const NAME_KEY = "setter-practice-name";
+
+type SavedSession = {
+  callId: string;
+  setterName: string;
+  prospectName: string;
+  firmName: string;
+  market: string;
+  archetype: string;
+  callType: string;
+  difficulty: string;
+  gatekeeper: "yes" | "no";
+  startedAt: number;
+};
+
+export function PracticeConsole() {
+  const [setterName, setSetterName] = useState("");
+  const [difficulty, setDifficulty] = useState(4);
+  const [archetype, setArchetype] = useState("random");
+  const [callType, setCallType] = useState("opt_in");
+  const [gatekeeper, setGatekeeper] = useState(false);
+  const [prospect, setProspect] = useState<ProspectCard | null>(null);
+  const [phase, setPhase] = useState<Phase>("setup");
+  const [error, setError] = useState("");
+  const [notice, setNotice] = useState("");
+  const [elapsed, setElapsed] = useState(0);
+  const [startedAt, setStartedAt] = useState<number | null>(null);
+  const [youTalking, setYouTalking] = useState(false);
+  const [prospectTalking, setProspectTalking] = useState(false);
+  const [scorecard, setScorecard] = useState<Scorecard | null>(null);
+  const [transcript, setTranscript] = useState<Turn[]>([]);
+  const [round, setRound] = useState<SavedSession | null>(null);
+
+  const clientRef = useRef<{ stopCall: () => void } | null>(null);
+  const callIdRef = useRef("");
+  const connectedRef = useRef(false);
+  const pollAbort = useRef<AbortController | null>(null);
+  const stopMicRef = useRef<(() => void) | null>(null);
+  const prospectTimer = useRef<number>(0);
+  const youTimer = useRef<number>(0);
+  const capTriggered = useRef(false);
+  const starting = useRef(false);
+
+  useEffect(() => {
+    const savedName = sessionStorage.getItem(NAME_KEY);
+    if (savedName) setSetterName(savedName);
+    void drawProspect();
+    const raw = sessionStorage.getItem(SESSION_KEY);
+    if (!raw) return;
+    try {
+      const saved = JSON.parse(raw) as SavedSession;
+      if (!saved.callId || Date.now() - saved.startedAt > 6 * 60 * 60 * 1000) return;
+      setRound(saved);
+      setPhase("scoring");
+      beginPoll(saved.callId);
+    } catch {
+      sessionStorage.removeItem(SESSION_KEY);
+    }
+    return () => {
+      pollAbort.current?.abort();
+      stopMicRef.current?.();
+      clientRef.current?.stopCall();
+    };
+    // Resume once on load.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  useEffect(() => {
+    if (phase !== "live" || startedAt == null) return;
+    const id = window.setInterval(() => {
+      const next = Date.now() - startedAt;
+      setElapsed(next);
+      if (next >= CALL_CAP_MS && !capTriggered.current) {
+        capTriggered.current = true;
+        hangUp("The 20 minute cap ended this practice call.");
+      }
+    }, 250);
+    return () => window.clearInterval(id);
+  }, [phase, startedAt]);
+
+  async function drawProspect() {
+    try {
+      const response = await fetch("/api/prospect", { cache: "no-store" });
+      if (!response.ok) throw new Error("draw failed");
+      const body = (await response.json()) as ProspectCard;
+      setProspect(body);
+    } catch {
+      setProspect(null);
+    }
+  }
+
+  function remember(saved: SavedSession) {
+    setRound(saved);
+    sessionStorage.setItem(SESSION_KEY, JSON.stringify(saved));
+    sessionStorage.setItem(NAME_KEY, saved.setterName);
+  }
+
+  function beginPoll(callId: string) {
+    pollAbort.current?.abort();
+    const controller = new AbortController();
+    pollAbort.current = controller;
+    void pollScore(callId, controller.signal);
+  }
+
+  async function pollScore(callId: string, signal: AbortSignal) {
+    const deadline = Date.now() + 4 * 60 * 1000;
+    while (Date.now() < deadline && !signal.aborted) {
+      try {
+        const response = await fetch(`/api/calls/${encodeURIComponent(callId)}`, {
+          cache: "no-store",
+          signal,
+        });
+        const body = (await response.json()) as {
+          ready?: boolean;
+          failed?: boolean;
+          message?: string;
+          error?: string;
+          scorecard?: Scorecard;
+          transcript?: Turn[];
+        };
+        if (!response.ok) {
+          setError(body.error || "The scorecard didn't load.");
+          setPhase("done");
+          return;
+        }
+        if (body.failed) {
+          setError(body.message || "The call ended before a scorecard was ready.");
+          setPhase("done");
+          return;
+        }
+        if (body.ready && body.scorecard) {
+          setScorecard(body.scorecard);
+          setTranscript(body.transcript ?? []);
+          setError("");
+          setPhase("done");
+          return;
+        }
+      } catch (err) {
+        if (signal.aborted) return;
+        if (err instanceof DOMException && err.name === "AbortError") return;
+      }
+      await sleep(2500, signal);
+    }
+    if (!signal.aborted) {
+      setError("The scorecard is still processing. Check the leaderboard in a minute.");
+      setPhase("done");
+    }
+  }
+
+  function stopMic() {
+    window.clearTimeout(youTimer.current);
+    stopMicRef.current?.();
+    stopMicRef.current = null;
+    setYouTalking(false);
+  }
+
+  async function watchMic() {
+    const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+    const context = new AudioContext();
+    const source = context.createMediaStreamSource(stream);
+    const analyser = context.createAnalyser();
+    analyser.fftSize = 1024;
+    source.connect(analyser);
+    let stopped = false;
+    const tick = () => {
+      if (stopped) return;
+      const data = new Float32Array(analyser.fftSize);
+      analyser.getFloatTimeDomainData(data);
+      if (rms(data) > TALK_THRESHOLD) {
+        setYouTalking(true);
+        window.clearTimeout(youTimer.current);
+        youTimer.current = window.setTimeout(() => setYouTalking(false), 280);
+      }
+      requestAnimationFrame(tick);
+    };
+    tick();
+    stopMicRef.current = () => {
+      stopped = true;
+      stream.getTracks().forEach((track) => track.stop());
+      void context.close();
+    };
+  }
+
+  function hangUp(reason?: string) {
+    clientRef.current?.stopCall();
+    clientRef.current = null;
+    stopMic();
+    setProspectTalking(false);
+    connectedRef.current = false;
+    if (reason) setNotice(reason);
+    setPhase("scoring");
+    if (callIdRef.current) beginPoll(callIdRef.current);
+  }
+
+  async function startCall() {
+    if (starting.current) return;
+    starting.current = true;
+    const name = setterName.trim();
+    if (!name) {
+      starting.current = false;
+      setError("Enter your name so the leaderboard can track your scores.");
+      return;
+    }
+    setError("");
+    setNotice("");
+    setScorecard(null);
+    setTranscript([]);
+    setElapsed(0);
+    capTriggered.current = false;
+    setPhase("connecting");
+    try {
+      const response = await fetch("/api/calls", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          setterName: name,
+          difficulty,
+          archetype,
+          callType,
+          gatekeeper,
+          prospectId: prospect?.id,
+        }),
+      });
+      const body = (await response.json()) as CreateBody;
+      if (!response.ok || !body.call_id || !body.access_token) {
+        setError(body.error || "The practice call didn't start.");
+        setPhase("setup");
+        return;
+      }
+      const saved: SavedSession = {
+        callId: body.call_id,
+        setterName: name,
+        prospectName: body.prospect_name,
+        firmName: body.firm_name,
+        market: body.market,
+        archetype: body.archetype,
+        callType: body.call_type,
+        difficulty: body.difficulty,
+        gatekeeper: body.gatekeeper,
+        startedAt: Date.now(),
+      };
+      callIdRef.current = body.call_id;
+      remember(saved);
+      setProspect({ id: prospect?.id ?? "", name: body.prospect_name, firm: body.firm_name, market: body.market });
+
+      const sdk = await import("retell-client-js-sdk");
+      const client = new sdk.RetellWebClient();
+      clientRef.current = client;
+      client.on("call_started", () => {
+        connectedRef.current = true;
+        setStartedAt(Date.now());
+        setPhase("live");
+        setError("");
+        void watchMic().catch(() => undefined);
+      });
+      client.on("call_ended", () => {
+        connectedRef.current = false;
+        stopMic();
+        setProspectTalking(false);
+        setPhase("scoring");
+        beginPoll(body.call_id);
+      });
+      client.on("error", (err: unknown) => {
+        setError(friendlyCallError(err));
+        if (!connectedRef.current) {
+          setPhase("scoring");
+          beginPoll(body.call_id);
+        }
+      });
+      client.on("audio", (samples: unknown) => {
+        if (!(samples instanceof Float32Array) || rms(samples) <= TALK_THRESHOLD) return;
+        setProspectTalking(true);
+        window.clearTimeout(prospectTimer.current);
+        prospectTimer.current = window.setTimeout(() => setProspectTalking(false), 280);
+      });
+      const startConfig: StartCallConfig = {
+        callId: body.call_id,
+        accessToken: body.access_token,
+        transport: body.transport === "livekit" ? "livekit" : "gateway",
+        emitRawAudioSamples: true,
+      };
+      if (Array.isArray(body.ice_servers) && body.ice_servers.length > 0) {
+        startConfig.iceServers = body.ice_servers;
+      }
+      await client.startCall(startConfig);
+    } catch (err) {
+      setError(friendlyCallError(err));
+      setPhase(callIdRef.current ? "scoring" : "setup");
+      if (callIdRef.current) beginPoll(callIdRef.current);
+    } finally {
+      starting.current = false;
+    }
+  }
+
+  function practiceAgain() {
+    pollAbort.current?.abort();
+    clientRef.current?.stopCall();
+    clientRef.current = null;
+    stopMic();
+    callIdRef.current = "";
+    connectedRef.current = false;
+    sessionStorage.removeItem(SESSION_KEY);
+    setRound(null);
+    setScorecard(null);
+    setTranscript([]);
+    setError("");
+    setNotice("");
+    setPhase("setup");
+    void drawProspect();
+  }
+
+  const shown = round;
+  const inCall = phase === "connecting" || phase === "live";
+  const remaining = CALL_CAP_MS - elapsed;
+
+  return (
+    <section className="panel">
+      {error ? (
+        <p className="alert" role="alert">
+          {error}
+        </p>
+      ) : null}
+
+      {phase === "setup" ? (
+        <form
+          onSubmit={(event) => {
+            event.preventDefault();
+            void startCall();
+          }}
+        >
+          <label className="field">
+            <span>Setter name</span>
+            <input
+              type="text"
+              name="setterName"
+              required
+              maxLength={40}
+              autoComplete="name"
+              value={setterName}
+              onChange={(event) => setSetterName(event.target.value)}
+              placeholder="Your name"
+            />
+          </label>
+
+          <div className="field">
+            <div className="difficulty">
+              <span>Difficulty</span>
+              <strong className="pill">
+                {difficulty} · {difficultyLabel(difficulty)}
+              </strong>
+            </div>
+            <input
+              type="range"
+              min={1}
+              max={10}
+              step={1}
+              value={difficulty}
+              aria-valuemin={1}
+              aria-valuemax={10}
+              aria-valuenow={difficulty}
+              aria-valuetext={`${difficulty}, ${difficultyLabel(difficulty)}`}
+              onChange={(event) => setDifficulty(Number(event.target.value))}
+            />
+            <p className="bands">
+              <span>1–3 Warm</span>
+              <span>4–6 Guarded</span>
+              <span>7–8 Skeptical</span>
+              <span>9–10 Brutal</span>
+            </p>
+          </div>
+
+          <div className="grid">
+            <label className="field">
+              <span>Prospect type</span>
+              <select value={archetype} onChange={(event) => setArchetype(event.target.value)}>
+                <option value="random">Random</option>
+                {ARCHETYPES.map((item) => (
+                  <option key={item.id} value={item.id}>
+                    {item.label}
+                  </option>
+                ))}
+              </select>
+            </label>
+            <label className="field">
+              <span>Call type</span>
+              <select value={callType} onChange={(event) => setCallType(event.target.value)}>
+                {CALL_TYPES.map((item) => (
+                  <option key={item.id} value={item.id}>
+                    {item.label}
+                  </option>
+                ))}
+              </select>
+            </label>
+          </div>
+
+          <div className="switch-row">
+            <span id="gatekeeper-label" className="label">
+              Gatekeeper
+            </span>
+            <button
+              type="button"
+              className={gatekeeper ? "switch on" : "switch"}
+              aria-pressed={gatekeeper}
+              aria-labelledby="gatekeeper-label"
+              onClick={() => setGatekeeper((value) => !value)}
+            >
+              <span className="knob" aria-hidden="true" />
+              {gatekeeper ? "Yes" : "No"}
+            </button>
+          </div>
+          {gatekeeper ? <p className="note">The call starts with the receptionist.</p> : null}
+
+          <div className="lead">
+            <span className="label">Lead card</span>
+            {prospect ? (
+              <>
+                <strong>{prospect.name}</strong>
+                <span>{prospect.firm}</span>
+                <span>{prospect.market}</span>
+              </>
+            ) : (
+              <span>Drawing a fictional prospect…</span>
+            )}
+            <button type="button" onClick={() => void drawProspect()}>
+              New prospect
+            </button>
+          </div>
+
+          <p className="note">Say “coach mode” at the end of the call to get spoken feedback.</p>
+          <div className="actions">
+            <button className="btn" type="submit" disabled={phase !== "setup"}>
+              Start call
+            </button>
+          </div>
+        </form>
+      ) : null}
+
+      {inCall || phase === "scoring" ? (
+        <div>
+          <div className="lead">
+            <span className="label">Lead card</span>
+            <strong>{shown?.prospectName ?? prospect?.name ?? "Prospect"}</strong>
+            <span>{shown?.firmName ?? prospect?.firm}</span>
+            <span>{shown?.market ?? prospect?.market}</span>
+            <span>
+              {shown ? callTypeLabel(shown.callType) : callTypeLabel(callType)}
+              {shown?.gatekeeper === "yes" || (!shown && gatekeeper) ? " · Gatekeeper" : ""}
+              {" · "}
+              Difficulty {shown?.difficulty ?? difficulty}
+            </span>
+          </div>
+          <div className="call-top">
+            <p className="status" aria-live="polite">
+              <span className={phase === "live" ? "dot live" : "dot"} />
+              {phase === "connecting" ? "Connecting — allow the microphone" : null}
+              {phase === "live" ? "Live" : null}
+              {phase === "scoring" ? "Scoring the call" : null}
+            </p>
+            <p className={remaining < 60_000 && phase === "live" ? "timer warn" : "timer"}>
+              {formatClock(phase === "live" ? elapsed : elapsed)}
+            </p>
+          </div>
+          <div className="meters" aria-live="polite">
+            <p className={youTalking ? "meter on" : "meter"}>
+              <span className={youTalking ? "dot talk" : "dot"} /> You
+            </p>
+            <p className={prospectTalking ? "meter on" : "meter"}>
+              <span className={prospectTalking ? "dot talk" : "dot"} /> Prospect
+            </p>
+          </div>
+          {notice ? <p className="note">{notice}</p> : null}
+          <p className="note">Calls cap at 20:00. Say “coach mode” at the end for spoken feedback.</p>
+          {phase !== "scoring" ? (
+            <button className="btn danger" type="button" onClick={() => hangUp()}>
+              Hang up
+            </button>
+          ) : (
+            <p className="note">Waiting for the scorecard…</p>
+          )}
+        </div>
+      ) : null}
+
+      {phase === "done" && scorecard ? (
+        <ScorecardView
+          scorecard={scorecard}
+          transcript={transcript}
+          prospectName={shown?.prospectName ?? "Prospect"}
+          setterName={shown?.setterName ?? setterName}
+          archetype={shown?.archetype ?? archetype}
+          onAgain={practiceAgain}
+        />
+      ) : null}
+
+      {phase === "done" && !scorecard ? (
+        <div className="actions">
+          <button className="btn" type="button" onClick={practiceAgain}>
+            Back to setup
+          </button>
+        </div>
+      ) : null}
+    </section>
+  );
+}
+
+function ScorecardView({
+  scorecard,
+  transcript,
+  prospectName,
+  setterName,
+  archetype,
+  onAgain,
+}: {
+  scorecard: Scorecard;
+  transcript: Turn[];
+  prospectName: string;
+  setterName: string;
+  archetype: string;
+  onAgain: () => void;
+}) {
+  return (
+    <div>
+      <div className="score-head">
+        <div>
+          <span className="label">Overall</span>
+          <div className="overall">{formatScore(scorecard.overall)}</div>
+        </div>
+        <p className="note">Six or higher is ready to dial live leads on this scorecard. Prospect type: {archetypeLabel(archetype)}.</p>
+      </div>
+      <div className="badges">
+        <span className={scorecard.booked ? "badge on" : "badge"}>{bookedLabel(scorecard.booked)}</span>
+        <span className={scorecard.decisionMakersConfirmed ? "badge on" : "badge"}>
+          Decision makers {scorecard.decisionMakersConfirmed ? "confirmed" : "not confirmed"}
+        </span>
+      </div>
+      {scorecard.stages.map((stage) => (
+        <div className="stage" key={stage.key}>
+          <div>
+            <span>{stage.label}</span>
+            <span>{formatScore(stage.score)}</span>
+          </div>
+          <div className="bar" role="meter" aria-valuemin={0} aria-valuemax={10} aria-valuenow={stage.score ?? 0} aria-label={stage.label}>
+            <span style={{ width: `${((stage.score ?? 0) / 10) * 100}%` }} />
+          </div>
+        </div>
+      ))}
+      <div className="quotes">
+        <blockquote>
+          <span className="label">Objections raised</span>
+          <p>{scorecard.objections || "None noted."}</p>
+        </blockquote>
+        <blockquote>
+          <span className="label">Biggest mistake</span>
+          <p>{scorecard.biggestMistake || "None noted."}</p>
+        </blockquote>
+        <blockquote>
+          <span className="label">What to say instead</span>
+          <p>{scorecard.whatToSayInstead || "—"}</p>
+        </blockquote>
+      </div>
+      <h2>Transcript</h2>
+      <div className="transcript">
+        {transcript.length === 0 ? <p className="empty">No transcript came back with this call.</p> : null}
+        {transcript.map((turn, index) => (
+          <p className="turn" key={`${turn.role}-${index}`}>
+            <span className="who">{turn.role === "agent" ? prospectName : setterName || "Setter"}</span>
+            {turn.content}
+          </p>
+        ))}
+      </div>
+      <div className="actions" style={{ marginTop: 18 }}>
+        <button className="btn" type="button" onClick={onAgain}>
+          Practice again
+        </button>
+        <a className="btn ghost" href="/leaderboard">
+          Leaderboard
+        </a>
+      </div>
+    </div>
+  );
+}
+
+function formatClock(ms: number) {
+  const total = Math.max(0, Math.min(Math.floor(ms / 1000), 20 * 60));
+  const minutes = Math.floor(total / 60);
+  const seconds = total % 60;
+  return `${minutes}:${seconds.toString().padStart(2, "0")}`;
+}
+
+function friendlyCallError(error: unknown) {
+  const message = typeof error === "string" ? error : error instanceof Error ? error.message : "The call hit an error.";
+  if (/permission|notallowed|denied|microphone/i.test(message)) {
+    return "Allow the microphone to start the practice call.";
+  }
+  return message || "The call hit an error.";
+}
+
+function sleep(ms: number, signal: AbortSignal) {
+  return new Promise<void>((resolve) => {
+    const timer = window.setTimeout(resolve, ms);
+    signal.addEventListener(
+      "abort",
+      () => {
+        window.clearTimeout(timer);
+        resolve();
+      },
+      { once: true },
+    );
+  });
+}
